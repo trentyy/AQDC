@@ -6,6 +6,7 @@
 - 邏輯：`actor_logic.auto_control_active`（附單元測試）；`actor.py` 每輪讀取，改設定不需重啟。
 - 新表 `actor_switch_log`：機器開關狀態每次改變（含手動、啟動）記一列（時間、開/關、原因、當時濕度），原因由 `actor_logic.switch_change_reason` 判斷；Grafana「AQDC dashboard」據此顯示 annotation 與狀態時間軸。
 - **需先對資料庫執行 README「自動開關排程」的 ALTER TABLE 與 CREATE TABLE，再部署新版 `actor.py`**。
+- rpi4-4g 部署：`actor_RD-200HH1_botton` 已有 `auto_start_time`=10:00、`auto_end_time`=17:00（先前試加的 `auto_enabled` 已刪除）；已建立 `actor_switch_log`；已對 Grafana「AQDC dashboard」套用 `grafana/add_dehumidifier_switch.py`（grafana.db 修改前備份：`/home/pi/grafana.db.bak-20261120-switch`）。actor 因日立雲端登入失敗，開關紀錄與保持關機尚未在實機上實際觸發過。
 
 ## 2026-11-20 readSensor 的 Prometheus 指標
 
