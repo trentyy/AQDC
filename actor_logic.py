@@ -111,12 +111,12 @@ def decide_switch(is_on: bool, humidity, lower, upper, in_home: bool,
     return None, "humidity"
 
 
-def auto_control_active(start, end, now: datetime) -> bool:
-    """自動開關排程是否在作用：現在落在 [start, end)（支援跨午夜；start == end 為空區間）。
+def auto_control_active(enabled, start, end, now: datetime) -> bool:
+    """自動開關是否在作用：已啟用，且現在落在排程 [start, end)（支援跨午夜；start == end 為空區間）。
 
     start / end 為 timedelta（資料庫 TIME 欄位）；任一為 None 時視為沒有排程，不作用。
     """
-    if start is None or end is None:
+    if not enabled or start is None or end is None:
         return False
     cur = timedelta(hours=now.hour, minutes=now.minute)
     return is_in_time_range(cur, start, end)
@@ -133,3 +133,26 @@ def switch_change_reason(pending, new_value, now: float, max_age: float = 900) -
         if value == new_value and now - sent_at <= max_age:
             return reason
     return "manual"
+
+
+def plan_commands(rows, ttl_seconds: float):
+    """整理 Portal 送來的一次性開關指令（資料表 actor_command 中 status='pending' 的列）。
+
+    rows: [(id, command, age_seconds), ...]，command 為 'on' / 'off'。
+    回傳 (要執行的 (id, command) 或 None, [(id, 新狀態), ...])：
+    - 超過 ttl_seconds 的指令作廢（expired），避免雲端 / actor 離線很久後突然開關機
+    - 指令內容不是 on / off 的標記 invalid
+    - 其餘有效指令只執行 id 最大（最新）的一筆，較舊的標記 superseded
+    """
+    valid, updates = [], []
+    for cid, command, age in sorted(rows, key=lambda r: r[0]):
+        if command not in ("on", "off"):
+            updates.append((cid, "invalid"))
+        elif age > ttl_seconds:
+            updates.append((cid, "expired"))
+        else:
+            valid.append((cid, command))
+    if not valid:
+        return None, updates
+    updates.extend((cid, "superseded") for cid, _ in valid[:-1])
+    return valid[-1], updates

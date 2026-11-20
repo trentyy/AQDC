@@ -1,12 +1,12 @@
 # 修改紀錄
 
-## 2026-11-20 除濕機自動開關排程與開關紀錄
+## 2026-11-20 除濕機自動開關排程、開 / 關機鍵與開關紀錄
 
-- Portal 以 `actor_RD-200HH1_botton.power` 切換兩種模式：1 = 自動開關（只在排程內）、0 = 保持關機（任何時段、每分鐘檢查，送關機指令成功且機器確實關閉前持續重試）。排程用新增的 `auto_start_time`（預設 10:00）、`auto_end_time`（預設 17:00）。排程外不自動開也不自動關。
-- 邏輯：`actor_logic.auto_control_active`（附單元測試）；`actor.py` 每輪讀取，改設定不需重啟。
-- 新表 `actor_switch_log`：機器開關狀態每次改變（含手動、啟動）記一列（時間、開/關、原因、當時濕度），原因由 `actor_logic.switch_change_reason` 判斷；Grafana「AQDC dashboard」據此顯示 annotation 與狀態時間軸。
-- **需先對資料庫執行 README「自動開關排程」的 ALTER TABLE 與 CREATE TABLE，再部署新版 `actor.py`**。
-- rpi4-4g 部署：`actor_RD-200HH1_botton` 已有 `auto_start_time`=10:00、`auto_end_time`=17:00（先前試加的 `auto_enabled` 已刪除）；已建立 `actor_switch_log`；已對 Grafana「AQDC dashboard」套用 `grafana/add_dehumidifier_switch.py`（grafana.db 修改前備份：`/home/pi/grafana.db.bak-20261120-switch`）。actor 因日立雲端登入失敗，開關紀錄與保持關機尚未在實機上實際觸發過。
+- Portal 控制改為：`auto_enabled`（啟用自動開關）、排程 `auto_start_time`（預設 10:00）/ `auto_end_time`（預設 17:00）、以及一次性的開機鍵 / 關機鍵。自動開關只在「已啟用且位於排程內」作用，其餘時間不自動開也不自動關。（曾短暫以 `power` 做「保持關機」模式，已改成上述設計；`power=0` 仍是管理用的強制保持關機。）
+- 新表 `actor_command`：Portal 每按一次鍵 INSERT 一列，actor 每個指令只送一次（成功才標記 `done`；失敗在 `COMMAND_TTL_SECONDS` 內重試，逾時 `expired`；多筆等待只執行最新）。邏輯 `actor_logic.plan_commands`。按鍵不會停用自動開關。
+- 新表 `actor_switch_log`：機器開關狀態每次改變（含手動、按鍵、啟動）記一列（時間、開/關、原因、當時濕度）；Grafana「AQDC dashboard」據此顯示 annotation 與狀態時間軸。
+- **需先對資料庫執行 README 該節的 ALTER TABLE / CREATE TABLE，再部署新版 `actor.py`**。
+- rpi4-4g 部署：`actor_RD-200HH1_botton` 的 `auto_enabled`=1、`auto_start_time`=10:00、`auto_end_time`=17:00；已建立 `actor_switch_log`、`actor_command`；已對 Grafana「AQDC dashboard」套用 `grafana/add_dehumidifier_switch.py`（grafana.db 修改前備份：`/home/pi/grafana.db.bak-20261120-switch`）。actor 因日立雲端登入失敗，按鍵指令、開關紀錄尚未在實機上對真實設備觸發過（以替身測試過資料庫流程）。
 
 ## 2026-11-20 readSensor 的 Prometheus 指標
 

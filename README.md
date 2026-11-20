@@ -103,7 +103,7 @@ cp setting_example/AQDC-actor-default.json setting/AQDC-actor.json
 | `cwa_Home` | `StationName`, `DateTime`, `AirTemperature`, `RelativeHumidity`, `AirPressure` |
 | `epa_Home` | `PM2_5`, `PM10`, `time` |
 | `actor_RD-200HH1` | `state`, `in_home`, `start_time`, `end_time`, `humid_setting`, `humid_lower_limit`, `humid_upper_limit`, `set_fan_speed`, `description` |
-| `actor_RD-200HH1_botton` | `power`, `auto_turn_off`, `auto_start_time`, `auto_end_time`（單列，見下方「自動開關排程」） |
+| `actor_RD-200HH1_botton` | `power`, `auto_turn_off`, `auto_enabled`, `auto_start_time`, `auto_end_time`（單列，見「除濕機：自動開關排程與開 / 關機鍵」） |
 
 `actor_RD-200HH1` 每列是一個狀態：在 `[start_time, end_time)` 且 `in_home` 相符時套用該列的風速與濕度設定；
 `start_time > end_time` 代表跨午夜；都不符合時用 `state` 編號最小的一列。
@@ -166,36 +166,66 @@ tail -f log/actor.log              # 應看到狀態切換與下指令的原因
   `AQDC_local.service` 也加了 `After=/Wants=tailscaled.service`。
 - 驗證：`curl http://<Tailscale IP>:9106/metrics`，數值應與各表最新一筆一致。
 
-## 自動開關排程（Portal 可設定）
+## 除濕機：自動開關排程與開 / 關機鍵（Portal 可設定）
 
-除濕機有兩種模式，由 `actor_RD-200HH1_botton`（單列）的 `power` 決定，Portal 直接更新即可：
+Portal 提供三個控制：**自動開關的啟用開關**、排程時段、**開機鍵 / 關機鍵**。
 
-| `power` | 模式 | 行為 |
-|---|---|---|
-| 1 | 自動開關 | 只在排程時段內依濕度自動開 / 關（`AWAY_ONLY` 在家關機也只在排程內）；排程外不自動開也不自動關 |
-| 0 | 保持關機 | **任何時段**都保持關機：每輪（每分鐘）讀雲端狀態，機器是開的就送關機指令；指令失敗（雲端錯誤、冷卻中）下一輪繼續重試，直到機器確實關閉才停止，之後有人手動開機也會被再關掉 |
+### 自動開關（`actor_RD-200HH1_botton`，單列）
 
 | 欄位 | 預設 | 說明 |
 |---|---|---|
+| `auto_enabled` | 1 | 1 = 啟用自動開關；0 = 完全停用（例如窗戶沒關時），actor 不會自動開也不會自動關 |
 | `auto_start_time` | `10:00:00` | 排程開始（含） |
 | `auto_end_time` | `17:00:00` | 排程結束（不含）；開始 > 結束代表跨午夜；相等代表空時段（永不自動） |
 
-- 排程外機器開著就維持開著（不會自動關），要關請用「保持關機」。
-- 風速 / 濕度設定的套用不受模式影響，只是不碰開關。
-- 時間取 Pi 的本地時區；修改後最多 1 分鐘生效，不必重啟。
-- 現有資料庫要先加欄位（一次性）：
+- 自動開 / 關（依濕度、`AWAY_ONLY` 在家關機）只在「已啟用且位於排程內」時作用；排程外或停用時不自動開也不自動關（機器開著就維持開著）。
+- 風速 / 濕度設定的套用不受影響，只是不碰開關。時間取 Pi 的本地時區；修改後最多 1 分鐘生效，不必重啟。
+- `power`（0 = 每分鐘強制保持關機）與 `auto_turn_off` 是管理用的舊欄位，Portal 不需要也不應該改。
+
+### 開機鍵 / 關機鍵（`actor_command`，一次性指令）
+
+Portal 每按一次鍵就 `INSERT` 一列（`command` = `on` 或 `off`），actor 每分鐘檢查，**每個指令只送一次**，結果寫回 `status`：
+
+| `status` | 意義 |
+|---|---|
+| `pending` | 等待 actor 執行（預設） |
+| `done` | 已送出（`done_time` 為時間） |
+| `expired` | 超過 `COMMAND_TTL_SECONDS`（預設 600 秒）還沒成功送出（例如雲端離線）而作廢，**不會**事後突然動作 |
+| `superseded` | 同時有多個等待中的指令時，只執行最新一筆，較舊的標記此狀態 |
+| `invalid` | `command` 不是 on / off |
+
+- 送出失敗（雲端錯誤）時，在有效時間內下一輪會再試，成功才標記 `done`；不受「同一指令 3 分鐘內不重送」的冷卻限制，也不受濕度最短間隔限制。
+- 指令不管目前狀態都會送（機器已是開著時按開機鍵也會送一次）。
+- **注意**：按鍵不會停用自動開關。若自動開關仍在作用中，之後的判定（每 `CONTROL_INTERVAL_MINUTES`）可能依濕度把機器再切回去；要手動長時間開 / 關，請先把 `auto_enabled` 設為 0。
+- 機器開關狀態的變化（含按鍵造成的，原因 `portal`）會記錄在 `actor_switch_log`。
+
+### 資料庫（一次性建立）
 
 ```sql
 ALTER TABLE `actor_RD-200HH1_botton`
+  ADD COLUMN `auto_enabled` TINYINT(1) NOT NULL DEFAULT 1,
   ADD COLUMN `auto_start_time` TIME NOT NULL DEFAULT '10:00:00',
   ADD COLUMN `auto_end_time` TIME NOT NULL DEFAULT '17:00:00';
+
+CREATE TABLE `actor_command` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `command` VARCHAR(8) NOT NULL,                      -- on / off
+  `status` VARCHAR(12) NOT NULL DEFAULT 'pending',
+  `done_time` DATETIME NULL,
+  KEY (`status`)
+);
 ```
 
-- Portal 建議使用專用資料庫帳號，只給這三欄的更新權限（欄位層級授權）：
+（若資料庫已有 `auto_enabled` / `auto_start_time` / `auto_end_time`，只需建 `actor_command`。）
+
+Portal 建議使用專用帳號，欄位層級授權，不能改 `power`、`auto_turn_off`，也不能自己改指令狀態：
 
 ```sql
 CREATE USER 'portal'@'<Portal 連線來源>' IDENTIFIED BY '...';
-GRANT SELECT, UPDATE (`power`, `auto_start_time`, `auto_end_time`) ON `<db>`.`actor_RD-200HH1_botton` TO 'portal'@'<Portal 連線來源>';
+GRANT SELECT, UPDATE (`auto_enabled`, `auto_start_time`, `auto_end_time`) ON `<db>`.`actor_RD-200HH1_botton` TO 'portal'@'<來源>';
+GRANT SELECT, INSERT (`command`) ON `<db>`.`actor_command` TO 'portal'@'<來源>';
+GRANT SELECT ON `<db>`.`actor_switch_log` TO 'portal'@'<來源>';
 ```
 
 ### 開關紀錄（Grafana 顯示用）

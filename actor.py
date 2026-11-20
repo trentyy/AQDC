@@ -9,7 +9,8 @@ from loguru import logger
 from JciHitachi.api import JciHitachiAWSAPI
 
 from actor_logic import (PresenceDetector, auto_control_active, decide_switch,
-                         decision_slot, pick_state, switch_change_reason)
+                         decision_slot, pick_state, plan_commands,
+                         switch_change_reason)
 from common import db_connect, load_home_setting, load_setting
 
 logger.add("./log/actor.log", rotation="monthly", encoding="utf-8",
@@ -31,6 +32,7 @@ DEFAULTS = {
     "COMMAND_COOLDOWN_SECONDS": 180,  # 同一道指令的重送間隔（雲端狀態更新有延遲）
     "AWAY_ONLY": False,         # True: 只在不在家時運作，在家一律關機
     "CONTROL_INTERVAL_MINUTES": 0,  # 開關判定間隔（分鐘），0 = 每輪（每分鐘）判定；整點起算對齊
+    "COMMAND_TTL_SECONDS": 600,  # Portal 開 / 關機指令的有效時間，超過就作廢不執行
 }
 
 
@@ -66,6 +68,7 @@ class StateMachine(object):
         self.last_slot = None       # 上一次完成開關判定的時段
         self.auto_active = None     # 上一輪自動開關是否在作用（只用來記錄變化）
         self.pending_switch = None  # 最近成功送出的開關指令 (值, 原因, 時間)，用來標註開關紀錄的原因
+        self.done_commands = set()  # 已成功送出、但狀態可能還沒寫回資料庫的 Portal 指令 id
         logger.info("...initiate finished")
 
     # ---------- 雲端 API ----------
@@ -83,13 +86,13 @@ class StateMachine(object):
                 time.sleep(delay)
                 delay = min(delay * 2, 900)
 
-    def _send(self, name, value, reason=None) -> bool:
+    def _send(self, name, value, reason=None, force=False) -> bool:
         """送出一道設定指令；失敗不丟例外，回傳是否成功。
         同一道指令在冷卻時間內不重送（雲端狀態更新較慢，避免重複下指令）。"""
         key = (name, value)
         now = time.monotonic()
         last = self.last_cmd.get(key)
-        if last is not None and now - last < self.opt["COMMAND_COOLDOWN_SECONDS"]:
+        if not force and last is not None and now - last < self.opt["COMMAND_COOLDOWN_SECONDS"]:
             logger.debug(f"skip {name}={value}: sent {now - last:.0f}s ago")
             return False
         try:
@@ -126,12 +129,13 @@ class StateMachine(object):
         con = db_connect(self.home)
         try:
             with con.cursor() as cur:
-                cur.execute("SELECT `power`,`auto_turn_off`,"
+                cur.execute("SELECT `power`,`auto_turn_off`,`auto_enabled`,"
                             "`auto_start_time`,`auto_end_time` FROM `actor_RD-200HH1_botton`")
                 row = cur.fetchone()
                 if row is None:
                     raise ValueError("table actor_RD-200HH1_botton is empty")
-                self.power, self.auto_turn_off, self.auto_start_time, self.auto_end_time = row
+                (self.power, self.auto_turn_off, self.auto_enabled,
+                 self.auto_start_time, self.auto_end_time) = row
 
                 cur.execute("SELECT `time`,`humidity` FROM `home_dht22` ORDER BY `time` DESC LIMIT 1")
                 row = cur.fetchone()
@@ -144,6 +148,10 @@ class StateMachine(object):
 
                 cur.execute("SELECT `time`,`co2` FROM `home_mhz19b` ORDER BY `time` DESC LIMIT 30")
                 self.co2_samples = list(cur.fetchall())
+
+                cur.execute("SELECT `id`,`command`,TIMESTAMPDIFF(SECOND,`time`,NOW()) "
+                            "FROM `actor_command` WHERE `status`='pending' ORDER BY `id`")
+                self.pending_commands = [r for r in cur.fetchall() if r[0] not in self.done_commands]
 
                 cols = "`,`".join(STATE_COLUMNS)
                 cur.execute(f"SELECT `{cols}` FROM `actor_RD-200HH1` ORDER BY `state` DESC")
@@ -208,6 +216,32 @@ class StateMachine(object):
             return True
         return time.monotonic() - self.last_switch_change >= self.opt["MIN_SWITCH_SECONDS"]
 
+    def processCommands(self):
+        """執行 Portal 按下的開 / 關機鍵：每個指令只送一次，成功才標記 done；
+        失敗會在有效時間內下一輪重試，超過 COMMAND_TTL_SECONDS 就作廢。"""
+        if not self.pending_commands:
+            return
+        to_run, updates = plan_commands(self.pending_commands, self.opt["COMMAND_TTL_SECONDS"])
+        if to_run is not None:
+            cid, command = to_run
+            if self._send("Switch", 1 if command == "on" else 0, "portal", force=True):
+                logger.info(f"portal command #{cid}: {command} sent")
+                self.done_commands.add(cid)
+                updates.append((cid, "done"))
+        if not updates:
+            return
+        con = db_connect(self.home)
+        try:
+            with con.cursor() as cur:
+                for cid, status in updates:
+                    cur.execute("UPDATE `actor_command` SET `status`=%s,`done_time`=NOW() "
+                                "WHERE `id`=%s AND `status`='pending'", (status, cid))
+                    if status != "done":
+                        logger.warning(f"portal command #{cid} {status}")
+            con.commit()
+        finally:
+            con.close()
+
     def checkAlwaysOff(self):
         """電源按鈕設為關閉時，強制關機（不受最短間隔限制）。"""
         if self.device_status["Switch"] == 'on' and not self.power:
@@ -227,13 +261,14 @@ class StateMachine(object):
         """依在家狀態與濕度決定開關；回傳是否沒有失敗（失敗時不消耗判定時段，下一輪重試）。"""
         if not self.power:
             return True
-        active = auto_control_active(self.auto_start_time, self.auto_end_time, datetime.now())
+        active = auto_control_active(self.auto_enabled, self.auto_start_time,
+                                     self.auto_end_time, datetime.now())
         if active != self.auto_active:
             self.auto_active = active
             logger.info(f"auto control {'active' if active else 'inactive'} "
-                        f"(window={self.auto_start_time}~{self.auto_end_time})")
+                        f"(auto_enabled={self.auto_enabled}, window={self.auto_start_time}~{self.auto_end_time})")
         if not active:
-            return True     # 排程外：不自動開關（power=0 的保持關機另行處理）
+            return True     # 停用或排程外：不自動開關（Portal 的開 / 關機鍵與 power=0 另行處理）
         cfg = self.state_config
         is_on = self.device_status['Switch'] == 'on'
         in_home = self.presence.in_home
@@ -264,6 +299,7 @@ class StateMachine(object):
         self.refresh()
         self.updateState()
         self.checkAlwaysOff()           # 電源按鈕強制關機：每輪都檢查
+        self.processCommands()          # Portal 的開 / 關機鍵（一次性指令）
         due, slot = self._decision_due()
         if due and self.autoTurnOffFunction():
             self.last_slot = slot

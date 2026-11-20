@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from actor_logic import PresenceDetector, auto_control_active, is_in_time_range, pick_state, switch_change_reason  # noqa: E402
+from actor_logic import PresenceDetector, auto_control_active, is_in_time_range, pick_state, plan_commands, switch_change_reason  # noqa: E402
 from sensor_parse import parse_payload  # noqa: E402
 
 
@@ -186,17 +186,20 @@ class AutoControlScheduleTest(unittest.TestCase):
         return datetime(2026, 11, 20, hour, minute)
 
     def test_default_window(self):
-        self.assertFalse(auto_control_active(h(10), h(17), self.at(9, 59)))
-        self.assertTrue(auto_control_active(h(10), h(17), self.at(10)))      # 起點含
-        self.assertTrue(auto_control_active(h(10), h(17), self.at(16, 59)))
-        self.assertFalse(auto_control_active(h(10), h(17), self.at(17)))     # 終點不含
+        self.assertFalse(auto_control_active(1, h(10), h(17), self.at(9, 59)))
+        self.assertTrue(auto_control_active(1, h(10), h(17), self.at(10)))      # 起點含
+        self.assertTrue(auto_control_active(1, h(10), h(17), self.at(16, 59)))
+        self.assertFalse(auto_control_active(1, h(10), h(17), self.at(17)))     # 終點不含
+
+    def test_disabled_overrides_window(self):
+        self.assertFalse(auto_control_active(0, h(10), h(17), self.at(12)))
 
     def test_overnight_and_empty_and_null(self):
-        self.assertTrue(auto_control_active(h(22), h(6), self.at(23)))
-        self.assertTrue(auto_control_active(h(22), h(6), self.at(3)))
-        self.assertFalse(auto_control_active(h(22), h(6), self.at(12)))
-        self.assertFalse(auto_control_active(h(10), h(10), self.at(10)))
-        self.assertFalse(auto_control_active(None, h(17), self.at(12)))
+        self.assertTrue(auto_control_active(1, h(22), h(6), self.at(23)))
+        self.assertTrue(auto_control_active(1, h(22), h(6), self.at(3)))
+        self.assertFalse(auto_control_active(1, h(22), h(6), self.at(12)))
+        self.assertFalse(auto_control_active(1, h(10), h(10), self.at(10)))
+        self.assertFalse(auto_control_active(1, None, h(17), self.at(12)))
 
 
 class SwitchReasonTest(unittest.TestCase):
@@ -206,6 +209,22 @@ class SwitchReasonTest(unittest.TestCase):
         self.assertEqual(switch_change_reason((1, "humidity", 100), 0, 160), "manual")   # 值不同
         self.assertEqual(switch_change_reason((1, "humidity", 100), 1, 5000), "manual")  # 太久以前
         self.assertEqual(switch_change_reason(None, 1, 160), "manual")
+
+
+class PlanCommandsTest(unittest.TestCase):
+    def test_latest_wins_older_superseded(self):
+        run, updates = plan_commands([(1, "on", 10), (2, "off", 5)], 600)
+        self.assertEqual(run, (2, "off"))
+        self.assertEqual(updates, [(1, "superseded")])
+
+    def test_expired_and_invalid(self):
+        run, updates = plan_commands([(1, "on", 601), (2, "reboot", 1), (3, "on", 30)], 600)
+        self.assertEqual(run, (3, "on"))
+        self.assertEqual(sorted(updates), [(1, "expired"), (2, "invalid")])
+
+    def test_nothing_valid(self):
+        self.assertEqual(plan_commands([(1, "on", 9999)], 600), (None, [(1, "expired")]))
+        self.assertEqual(plan_commands([], 600), (None, []))
 
 
 class SwitchDecisionTest(unittest.TestCase):
