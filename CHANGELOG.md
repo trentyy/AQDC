@@ -1,10 +1,11 @@
 # 修改紀錄
 
-## 2026-11-20 除濕機自動開關排程
+## 2026-11-20 除濕機自動開關排程與開關紀錄
 
-- `actor_RD-200HH1_botton` 新增 `auto_enabled`（預設 1）、`auto_start_time`（預設 10:00）、`auto_end_time`（預設 17:00），Portal 可直接更新。自動開 / 關只在啟用且位於排程內時作用；排程外與停用時不自動開也不自動關。`power=0` 強制關機不受影響。
+- Portal 以 `actor_RD-200HH1_botton.power` 切換兩種模式：1 = 自動開關（只在排程內）、0 = 保持關機（任何時段、每分鐘檢查，送關機指令成功且機器確實關閉前持續重試）。排程用新增的 `auto_start_time`（預設 10:00）、`auto_end_time`（預設 17:00）。排程外不自動開也不自動關。
 - 邏輯：`actor_logic.auto_control_active`（附單元測試）；`actor.py` 每輪讀取，改設定不需重啟。
-- **需先對資料庫執行 README「自動開關排程」的 ALTER TABLE，再部署新版 `actor.py`**，否則 `actor.py` 每輪都會因缺欄位而失敗。
+- 新表 `actor_switch_log`：機器開關狀態每次改變（含手動、啟動）記一列（時間、開/關、原因、當時濕度），原因由 `actor_logic.switch_change_reason` 判斷；Grafana「AQDC dashboard」據此顯示 annotation 與狀態時間軸。
+- **需先對資料庫執行 README「自動開關排程」的 ALTER TABLE 與 CREATE TABLE，再部署新版 `actor.py`**。
 
 ## 2026-11-20 readSensor 的 Prometheus 指標
 

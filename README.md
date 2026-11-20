@@ -103,7 +103,7 @@ cp setting_example/AQDC-actor-default.json setting/AQDC-actor.json
 | `cwa_Home` | `StationName`, `DateTime`, `AirTemperature`, `RelativeHumidity`, `AirPressure` |
 | `epa_Home` | `PM2_5`, `PM10`, `time` |
 | `actor_RD-200HH1` | `state`, `in_home`, `start_time`, `end_time`, `humid_setting`, `humid_lower_limit`, `humid_upper_limit`, `set_fan_speed`, `description` |
-| `actor_RD-200HH1_botton` | `power`, `auto_turn_off`, `auto_enabled`, `auto_start_time`, `auto_end_time`（單列，見下方「自動開關排程」） |
+| `actor_RD-200HH1_botton` | `power`, `auto_turn_off`, `auto_start_time`, `auto_end_time`（單列，見下方「自動開關排程」） |
 
 `actor_RD-200HH1` 每列是一個狀態：在 `[start_time, end_time)` 且 `in_home` 相符時套用該列的風速與濕度設定；
 `start_time > end_time` 代表跨午夜；都不符合時用 `state` 編號最小的一列。
@@ -168,22 +168,25 @@ tail -f log/actor.log              # 應看到狀態切換與下指令的原因
 
 ## 自動開關排程（Portal 可設定）
 
-除濕機的「自動開 / 關」（依濕度、`AWAY_ONLY` 在家關機）只在排程時段內作用，設定放在 `actor_RD-200HH1_botton`（單列）：
+除濕機有兩種模式，由 `actor_RD-200HH1_botton`（單列）的 `power` 決定，Portal 直接更新即可：
+
+| `power` | 模式 | 行為 |
+|---|---|---|
+| 1 | 自動開關 | 只在排程時段內依濕度自動開 / 關（`AWAY_ONLY` 在家關機也只在排程內）；排程外不自動開也不自動關 |
+| 0 | 保持關機 | **任何時段**都保持關機：每輪（每分鐘）讀雲端狀態，機器是開的就送關機指令；指令失敗（雲端錯誤、冷卻中）下一輪繼續重試，直到機器確實關閉才停止，之後有人手動開機也會被再關掉 |
 
 | 欄位 | 預設 | 說明 |
 |---|---|---|
-| `auto_enabled` | 1 | 0 = 完全停用自動開關（例如窗戶沒關時）；優先於排程 |
 | `auto_start_time` | `10:00:00` | 排程開始（含） |
 | `auto_end_time` | `17:00:00` | 排程結束（不含）；開始 > 結束代表跨午夜；相等代表空時段（永不自動） |
 
-- 排程外或停用時 `actor.py` **完全不自動開關**：不會自動開，也不會自動關（機器開著就維持開著）。
-- `power=0`（強制關機）不受排程影響，仍每分鐘檢查——這是緊急開關。風速 / 濕度設定的套用也不受排程影響，只是不碰開關。
-- 時間取 Pi 的本地時區；修改後下一輪（最多 1 分鐘）生效，不必重啟。
+- 排程外機器開著就維持開著（不會自動關），要關請用「保持關機」。
+- 風速 / 濕度設定的套用不受模式影響，只是不碰開關。
+- 時間取 Pi 的本地時區；修改後最多 1 分鐘生效，不必重啟。
 - 現有資料庫要先加欄位（一次性）：
 
 ```sql
 ALTER TABLE `actor_RD-200HH1_botton`
-  ADD COLUMN `auto_enabled` TINYINT(1) NOT NULL DEFAULT 1,
   ADD COLUMN `auto_start_time` TIME NOT NULL DEFAULT '10:00:00',
   ADD COLUMN `auto_end_time` TIME NOT NULL DEFAULT '17:00:00';
 ```
@@ -192,8 +195,24 @@ ALTER TABLE `actor_RD-200HH1_botton`
 
 ```sql
 CREATE USER 'portal'@'<Portal 連線來源>' IDENTIFIED BY '...';
-GRANT SELECT, UPDATE (`auto_enabled`, `auto_start_time`, `auto_end_time`) ON `<db>`.`actor_RD-200HH1_botton` TO 'portal'@'<Portal 連線來源>';
+GRANT SELECT, UPDATE (`power`, `auto_start_time`, `auto_end_time`) ON `<db>`.`actor_RD-200HH1_botton` TO 'portal'@'<Portal 連線來源>';
 ```
+
+### 開關紀錄（Grafana 顯示用）
+
+`actor.py` 偵測到機器開關狀態改變（含手動操作、啟動時的第一次讀取）就寫一列到 `actor_switch_log`；寫入失敗只記 log，不影響控制。
+
+```sql
+CREATE TABLE `actor_switch_log` (
+  `time` DATETIME NOT NULL,
+  `switch` TINYINT(1) NOT NULL,          -- 1 = 開機, 0 = 關機
+  `reason` VARCHAR(32) NOT NULL,         -- humidity / home / always_on / keep_off / manual / startup
+  `humidity` FLOAT NULL,                 -- 當時的室內濕度
+  KEY (`time`)
+);
+```
+
+Grafana「AQDC dashboard」加了「除濕機開關」的 annotation（所有時序圖上的垂直標記）與狀態時間軸面板，用 `grafana/add_dehumidifier_switch.py` 套用（見該檔開頭說明）。
 
 ## 日誌與維運
 

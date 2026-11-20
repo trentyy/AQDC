@@ -111,12 +111,25 @@ def decide_switch(is_on: bool, humidity, lower, upper, in_home: bool,
     return None, "humidity"
 
 
-def auto_control_active(enabled, start, end, now: datetime) -> bool:
-    """自動開關是否在作用：開關為啟用，且現在落在 [start, end)（支援跨午夜；start == end 為空區間）。
+def auto_control_active(start, end, now: datetime) -> bool:
+    """自動開關排程是否在作用：現在落在 [start, end)（支援跨午夜；start == end 為空區間）。
 
     start / end 為 timedelta（資料庫 TIME 欄位）；任一為 None 時視為沒有排程，不作用。
     """
-    if not enabled or start is None or end is None:
+    if start is None or end is None:
         return False
     cur = timedelta(hours=now.hour, minutes=now.minute)
     return is_in_time_range(cur, start, end)
+
+
+def switch_change_reason(pending, new_value, now: float, max_age: float = 900) -> str:
+    """機器開關狀態改變時，判斷是誰造成的（供開關紀錄使用）。
+
+    pending: 我們最近一次成功送出的開關指令 (值, 原因, 時間) 或 None；
+    若指令的值與實際變成的值相同、且在 max_age 秒內，原因就是該指令的原因，否則視為手動操作。
+    """
+    if pending is not None:
+        value, reason, sent_at = pending
+        if value == new_value and now - sent_at <= max_age:
+            return reason
+    return "manual"
