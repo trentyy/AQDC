@@ -329,6 +329,32 @@ sudo cp service/AQDC_epaper.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 ```
 
+### Pico W 端（Wi-Fi 自動更新）
+
+| 檔案 | 用途 |
+|---|---|
+| `pico_epaper/pico/main.py`、`epaper_client.py` | 開機自動執行；每 30 分鐘下載、核對 SHA-256、刷新 |
+| `pico_epaper/pico/epd5in65f.py` | 面板驅動（USB 更新也用這一份） |
+| `pico_epaper/install-pico.ps1`、`pico-serial.ps1` | 經 USB 備份並安裝；先核對再替換 |
+| `pico_epaper/waiting_image.py` | 把黑白線稿修復成開機圖，並產生問題畫面 |
+
+```powershell
+./pico_epaper/install-pico.ps1 -SshHost pi@rpi4-4g -Ssid MyWiFi   # 密碼會隱藏輸入；已設定過可省略 -Ssid
+```
+
+- 安裝前會備份 Pico 上的所有檔案。**備份與 Pico 上的 `epaper_config.json` 都有明文的 Wi-Fi 密碼與下載金鑰**，請妥善保管、不要進版控。
+- Pico W 只支援 2.4 GHz。Wi-Fi 只在下載時開啟，刷新前就關閉。
+- **畫面流程**：插電後馬上顯示開機圖；等滿 180 秒（面板的最短刷新間隔）才下載資料，核對完成後換成正常頁面，**全程約 4 分鐘**。請不要在 3 分鐘內反覆插拔電源。
+- **問題畫面**：同一張圖，上方文字換成問題與處理提示（找不到 Wi-Fi、密碼錯誤、連不到樹莓派、金鑰不符等 12 種，文字在 `waiting_image.py` 的 `MESSAGES`）。
+  開機後還沒成功過，第一次失敗就顯示；成功過則連續失敗 3 次才顯示，避免短暫斷線蓋掉資料。問題改變或滿 24 小時才重畫。面板本身故障時無法顯示。
+- **重試**：失敗後 3、5、10 分鐘重試（之後都是 10 分鐘）；連續失敗 12 次就重開機，無線晶片卡住（`EPERM`）時是 3 次。程式自動重開機時不再顯示開機圖。
+- **圖檔**：`pico_epaper/assets/screens.bin`（不進版控；沒有這個檔就保留原畫面）。在裝有 Pillow 的主機產生，再放進 `assets/` 並重新安裝：
+  `python -m pico_epaper.waiting_image 原圖 預覽資料夾 screens.bin --title 文字 [--title-bottom 0.18]`
+- 用 `show-today.ps1` 經 USB 更新後，Pico 會停在 REPL 以保留畫面；至少等 3 分鐘再重新插電，就會恢復自動更新。
+- **供電**：用穩定的 5V USB 充電器（1A 以上）接 Pico W 的 Micro-USB。插在 rpi4-4g 的 USB 也可以（只用來供電，資料仍走 Wi-Fi）。
+  不建議用行動電源（電流太小時可能自動關閉）；目前的程式在等待時沒有進入低功耗模式，不適合用電池長期供電。
+- 測試：`.venv/bin/python -m unittest discover -s test -p "test_pico_client.py"`
+
 ### 行事曆與待辦
 
 - **行事曆**：把 iCal 私人網址填進 `setting/AQDC-epaper.json` 的 `calendar_urls`（可填多個），再重啟服務。支援重複行程，時間以台北時間顯示。

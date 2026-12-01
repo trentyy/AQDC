@@ -24,6 +24,7 @@ param(
     [switch]$PreviewOnly
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'pico-serial.ps1')
 $H = 448
 $sshOptions = '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'
 
@@ -59,46 +60,12 @@ Write-Host "預覽圖：$Preview"
 if ($PreviewOnly) { return }
 
 # ---- 2. 經 USB raw REPL 傳送 ----
-function Read-Until($sp, [string]$pattern, [int]$timeoutMs) {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $acc = ''
-    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
-        $acc += $sp.ReadExisting()
-        if ($acc -match $pattern) { return $acc }
-        Start-Sleep -Milliseconds 2
-    }
-    throw "等待 '$pattern' 逾時，收到：$acc"
-}
-function Open-RawRepl {
-    # 板上的程式可能在 Ctrl-C 時重開機（USB 會斷線），所以重試
-    for ($try = 1; $try -le 6; $try++) {
-        $sp = [IO.Ports.SerialPort]::new($Port, 115200)
-        $sp.DtrEnable = $true; $sp.WriteTimeout = 5000
-        try {
-            $sp.Open()
-            for ($n = 0; $n -lt 10; $n++) {
-                $sp.Write("$([char]3)"); Start-Sleep -Milliseconds 60
-                $null = $sp.ReadExisting()
-            }
-            $sp.Write("$([char]1)")
-            $null = Read-Until $sp 'raw REPL; CTRL-B to exit\r\n>' 2000
-            return $sp
-        } catch {
-            Write-Host "連線第 $try 次未成功，重試…"
-            $sp.Dispose(); Start-Sleep -Milliseconds 1500
-        }
-    }
-    throw "無法在 $Port 進入 MicroPython raw REPL（請關閉 Thonny 等占用序列埠的程式）"
-}
-
-$sp = Open-RawRepl
+$sp = Open-RawRepl $Port
 $finished = $false
 try {
-    $code = [Text.Encoding]::UTF8.GetBytes(
-        (Get-Content -Raw -Encoding utf8 (Join-Path $PSScriptRoot 'epd5in65f_stream.py')).Replace("`r", ''))
-    for ($o = 0; $o -lt $code.Length; $o += 128) {
-        $sp.Write($code, $o, [Math]::Min(128, $code.Length - $o)); Start-Sleep -Milliseconds 10
-    }
-    $sp.Write("$([char]4)")
+    # 驅動與接收程式接在一起送出，Pico 上不需要先安裝任何檔案
+    Send-PicoCode $sp ((Get-Content -Raw -Encoding utf8 (Join-Path $PSScriptRoot 'pico/epd5in65f.py')) +
+        (Get-Content -Raw -Encoding utf8 (Join-Path $PSScriptRoot 'epd5in65f_stream.py')))
     $null = Read-Until $sp 'READY\r\n' 10000
     Write-Host '傳送影像…'
     for ($y = 0; $y -lt $H; $y++) {
@@ -113,13 +80,14 @@ try {
     Write-Host ($out -replace '\x04', "`n")
     if ($out -notmatch 'DONE' -or $out -match 'Traceback|BUSY timeout') { throw '面板更新失敗，請看上面的訊息' }
 } finally {
-    if ($sp.IsOpen) {
-        # 中途失敗時先中斷 Pico 程式，讓它的 finally 把面板送入 sleep
-        if (-not $finished) { $sp.Write("$([char]3)"); Start-Sleep -Seconds 12; Write-Host $sp.ReadExisting() }
-        # 離開 raw REPL 並 soft reset，恢復執行板上原本的 main.py
-        $sp.Write("$([char]2)"); Start-Sleep -Milliseconds 200
-        $sp.Write("$([char]4)"); Start-Sleep -Milliseconds 500
+    if ($sp.IsOpen -and -not $finished) {
+        # 中途失敗：中斷 Pico 程式，等它的 finally 把面板送入 sleep（刷新中最多約 50 秒）
+        $sp.Write("$([char]3)")
+        try { $null = Read-Until $sp 'SLEEP' 55000 } catch { Write-Host '無法確認面板已進入 sleep' }
     }
-    $sp.Dispose()
+    # 停在 REPL，不重新執行 main.py：它一開始就會顯示開機圖，
+    # 會蓋掉這次的畫面，也可能違反 180 秒的刷新間隔
+    Close-RawRepl $sp -NoRestart
+    Write-Host 'Wi-Fi 自動更新已暫停；至少等 3 分鐘再重新插電，就會恢復。'
 }
 Write-Host '完成'

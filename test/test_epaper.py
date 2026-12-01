@@ -18,6 +18,7 @@ from PIL import Image  # noqa: E402
 from pico_epaper import agenda as A  # noqa: E402
 from pico_epaper import render as R  # noqa: E402
 from pico_epaper import server as S  # noqa: E402
+from pico_epaper import waiting_image as WI  # noqa: E402
 
 TOKEN = "t" * 40
 CONFIG = {"host": "127.0.0.1", "allowed_network": "127.0.0.0/8", "token": TOKEN}
@@ -177,6 +178,24 @@ class AgendaTest(unittest.TestCase):
                 A.download("webcal://calendar.example/x.ics")
             self.assertEqual(get.call_args.args[0], "https://calendar.example/x.ics")
             self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+
+class ScreensTest(unittest.TestCase):
+    def test_messages_match_pico_codes(self):
+        pico = os.path.join(os.path.dirname(__file__), "..", "pico_epaper", "pico")
+        with mock.patch.object(sys, "path", [pico] + sys.path):
+            import epaper_client
+        self.assertEqual(tuple(WI.MESSAGES), epaper_client.CODES)
+        self.assertEqual(WI.STRIP_ROWS * epaper_client.LINE, epaper_client.STRIP)
+
+    def test_one_bit_order(self):
+        img = Image.new("P", (16, 1), R.WHITE)
+        img.putpixel((0, 0), R.BLACK)
+        img.putpixel((15, 0), R.BLACK)
+        self.assertEqual(WI.one_bit(img), bytes([0x7F, 0xFE]))
+        img.putpixel((3, 0), R.RED)
+        with self.assertRaises(ValueError):
+            WI.one_bit(img)
 
 
 class ConfigTest(unittest.TestCase):

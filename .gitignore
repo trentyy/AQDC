@@ -13,3 +13,4 @@ dev-env
 pic/*
 setting/*
 pico_epaper/fonts/
+pico_epaper/assets/
