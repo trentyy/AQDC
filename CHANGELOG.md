@@ -1,5 +1,15 @@
 # 修改紀錄
 
+## 2026-12-01 電子紙：Pi 端圖片服務
+
+- 新增 `pico_epaper/`：`today.py`（查資料）、`agenda.py`（今天的行事曆與待辦）、`render.py`（Pillow 畫圖）、`server.py`（圖片服務），以及經 USB 手動更新的 `show-today.ps1` / `epd5in65f_stream.py`。說明見 README「電子紙」。
+- 新增 `service/AQDC_epaper.service`、`setting_example/AQDC-epaper-default.json`、`test/test_epaper.py`；`requirements.txt` 加入 Pillow、icalendar、recurring-ical-events 與它們需要的套件。
+- 溫度與溼度合併成一張圖（左右兩個刻度），空出的位置顯示今天的行程（iCal 私人網址）與待辦（`setting/epaper-todo.txt`）。`show-today.ps1` 改用主機畫好的圖，只保留一份畫圖程式。
+- README「電子紙」加入微雪官網的電子紙與 Pico W 連結。
+- Pico 驅動注意：MicroPython 的 `SPI(1)` 預設把 GP8（面板 DC）當 MISO，必須先建立 SPI 再設定 DC。
+- rpi4-4g 部署：Pillow 與 iCal 相關套件裝進 `.venv`（原有套件未變動）；字型在 `pico_epaper/fonts/`；`setting/AQDC-epaper.json`（權限 600，token 隨機產生）；`AQDC_epaper` 已啟用，只綁 `192.168.31.14:8095`。已實測：正確 token 可下載且 SHA-256 一致，沒有或錯誤的 token 回 401，`127.0.0.1`、Tailscale 與無線 IP 都連不到。尚未用 Pico W 實際下載；`calendar_urls` 還沒填，行事曆只用測試資料驗證過。
+- 這次的檔案是用 scp 複製到 Pi，還沒進 git。之後用 git 更新 Pi 前，要先移開 Pi 上同名的未追蹤檔案（`pico_epaper/` 的程式、service、設定範例、測試），否則 `git merge` 會拒絕覆蓋；`pico_epaper/fonts/` 與 `setting/` 要保留。
+
 ## 2026-11-20 除濕機自動開關排程、開 / 關機鍵與開關紀錄
 
 - Portal 控制改為：`auto_enabled`（啟用自動開關）、排程 `auto_start_time`（預設 10:00）/ `auto_end_time`（預設 17:00）、以及一次性的開機鍵 / 關機鍵。自動開關只在「已啟用且位於排程內」作用，其餘時間不自動開也不自動關。（曾短暫以 `power` 做「保持關機」模式，已改成上述設計；`power=0` 仍是管理用的強制保持關機。）
@@ -134,5 +144,11 @@
   - 日立雲端登入失敗（`support code` 沒回應）：回家後在設備上重新設定連網功能，並確認官方 App 沒有同時開啟；恢復後 `actor` 會依新規則（不在家、濕度 >60 開、≤50 關、每 30 分鐘判定）自動運作，請觀察 `log/actor.log`。
   - `aqdc-api` 仍以 `debug=True` 對 `0.0.0.0` 開放；MariaDB 的 `AQDC@'%'` 未限縮來源。
   - Grafana 警報 email 的 SMTP 密碼失效（Gmail 535）。
+  - （2026-12-01 新增，待定）電子紙自動更新：Pico W 放在家裡，透過 Wi-Fi 向 rpi4-4g 下載圖片。**Pi 端已完成**（見 2026-12-01），Pico 端未做，目前用 `pico_epaper/show-today.ps1`（USB）手動更新。Pico 端動工前需要：
+    - 修好 Pico W 的 Wi-Fi：2026-12-01 實測 Pico 的 Wi-Fi 正常（掃到 16 個 2.4 GHz 基地台），但掃不到 `main.py` 設定的家用 Wi-Fi。當時電腦在校園網路，Pico 若在電腦旁就不在家用 Wi-Fi 範圍內；rpi4-4g 在家掃描兩次也只看到 `Trent_WAP_5G`（結果可能不完整），需到路由器確認有開 2.4 GHz（Pico W 不支援 5 GHz），並把 `192.168.31.14` 固定給 rpi4-4g。
+    - Pico 不在家時，無法直接連到 rpi4-4g（Tailscale / 家用區網），需要有驗證的 HTTPS 下載網址，或由電腦經 USB 更新。
+    - 設定 Wi-Fi 的方式（未決定）：藍牙（BLE）或 Pico 自己開熱點的設定網頁。目前的 MicroPython v1.20.0 沒有 `bluetooth` 模組，用 BLE 需先備份並更新韌體；傳送密碼必須加密，且只在設定模式開放。
+    - 同意更換 Pico 上的 `main.py`（先備份），Wi-Fi 密碼不要寫死在程式裡，也不要進版控。
+    - 兩次刷新至少間隔 180 秒、至少每 24 小時刷新一次，刷新後讓面板進入 sleep。
   - Wi-Fi：`Trent_WAP_5G` 已連線；兩個網路設定檔（`Trent_WAP_5G`、`Wired connection 1`）的 `connection.autoconnect-retries` 已設為 0（無限重試），斷電重啟後會持續嘗試連線。
   - Pi 上的備份檔（`setting/*.bak-20261120`、`api/.env.bak-20261120`、`preconfigured.nmconnection.bak`、Grafana 資料庫備份）已刪除；仍保留 `/home/pi/cwa_deleted_20261120.json`（被刪的氣象署資料）與 `/home/pi/crontab.bak-20261120`。

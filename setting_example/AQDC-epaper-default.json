@@ -1,0 +1,19 @@
+{
+    "host": "192.168.31.14",
+    "port": 8095,
+    "allowed_network": "192.168.31.0/24",
+    "token": "REPLACE_ME",
+    "render_minutes": 10,
+    "max_age_minutes": 90,
+    "calendar_urls": [],
+    "todo_file": "setting/epaper-todo.txt",
+    "render":
+    {
+        "font_file": "pico_epaper/fonts/NotoSansTC-VF.ttf",
+        "number_font_file": "pico_epaper/fonts/NotoSansTC-VF.ttf",
+        "font_weight": 600,
+        "number_font_weight": 700,
+        "moderate_rain_mm": 10,
+        "heavy_rain_mm": 80
+    }
+}

@@ -5,3 +5,10 @@ requests==2.31.0
 urllib3==2.2.1
 LibJciHitachi==1.5.0
 loguru==0.7.2
+pillow==13.0.0
+icalendar==7.3.2
+recurring-ical-events==3.8.2
+python-dateutil==2.9.0.post0
+six==1.17.0
+tzdata==2026.6
+x-wr-timezone==2.0.1

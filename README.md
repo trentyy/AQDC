@@ -23,6 +23,7 @@ Pi Camera ─(七段顯示器 OCR)─▶ readElectricity.py ─┤
 | `readElectricity.py` | 拍照讀延長線電錶的電壓電流（需要 Pi Camera） | `AQDC_electricity` |
 | `actor.py` | 控制除濕機 | `AQDC_actor` |
 | `healthcheck.py` | 檢查各表是否太久沒有新資料 | `AQDC_health.timer` |
+| `pico_epaper/server.py` | 畫電子紙圖片，供 Pico W 在區網下載（見「電子紙」） | `AQDC_epaper` |
 | `api/` | 冰箱溫濕度（AM2108）的收資料 API，Docker 部署 | docker compose |
 
 共用程式：`common.py`（設定 / 資料庫）、`sensor_parse.py`（資料檢查）、`actor_logic.py`（控制邏輯）。
@@ -286,3 +287,63 @@ sudo systemctl restart grafana-server
 
 儀表板使用 uid `ce6f0117-7784-48fe-9533-b8fd61f4d132` 的 MySQL 資料來源；若你的資料來源 uid 不同，請在 JSON 中全部取代。
 資料來源的位址請設成 `127.0.0.1:3306`（與 Grafana 在同一台 Pi 時）。因為是檔案管理（`allowUiUpdates: false`），要修改請改 JSON 檔再重新載入。
+
+## 電子紙（Pico W + Pico-ePaper-5.65）
+
+rpi4-4g 查資料並畫成 600x448、7 色的圖，Pico W 用 HTTP 下載後顯示；Pico 不連資料庫，也不存字型。
+畫面：室內外目前溫溼度、昨天到未來 3 天的室外溫溼度線（同一張圖，左刻度溫度、右刻度溼度；實線觀測、虛線預報）、
+每天的雨、今天的行程與待辦。
+昨天與今天用實測日雨量分小 / 中 / 大雨，之後依氣象署預報只分有雨 / 無雨。
+
+### 硬體與官方資料（微雪 Waveshare）
+
+| 項目 | 連結 |
+|---|---|
+| 電子紙 Pico-ePaper-5.65（SKU 20299，**官網標示已停產**） | [產品頁](https://www.waveshare.net/shop/Pico-ePaper-5.65.htm)、[中文 wiki](https://www.waveshare.net/wiki/Pico-ePaper-5.65)、[英文 wiki](https://www.waveshare.com/wiki/Pico-ePaper-5.65) |
+| Raspberry Pi Pico W（RP2040，SKU 23108） | [產品頁](https://www.waveshare.net/shop/Raspberry-Pi-Pico-W.htm)、[中文 wiki](https://www.waveshare.net/wiki/Raspberry_Pi_Pico_W)、[英文 wiki](https://www.waveshare.com/wiki/Raspberry_Pi_Pico_W) |
+| 電子紙文件與範例 | [原理圖](https://www.waveshare.net/w/upload/c/c3/Pico-ePaper-5.65.pdf)、[規格書](https://www.waveshare.net/w/upload/7/7a/5.65inch_e-Paper_%28F%29_Sepecification.pdf)、[範例程式（GitHub）](https://github.com/waveshare/Pico_ePaper_Code) |
+
+英文 wiki 的「Image Processing」寫解析度 800×480，與這片面板不符；正確是 600×448。
+
+腳位（電子紙 → Pico W）：DIN → GP11、CLK → GP10、CS → GP9、DC → GP8、RST → GP12、BUSY → GP13、VCC → VSYS、GND → GND。
+MicroPython 的 `SPI(1)` 預設把 GP8 當 MISO，必須先建立 SPI，再把 GP8（DC）設為輸出。
+
+### 程式
+
+| 檔案 | 用途 |
+|---|---|
+| `pico_epaper/today.py` | 查資料庫與氣象署 |
+| `pico_epaper/agenda.py` | 讀取今天的行事曆（iCal）與待辦檔 |
+| `pico_epaper/render.py` | 用 Pillow 畫圖；預覽：`.venv/bin/python -m pico_epaper.render out.png [--data 資料.json]` |
+| `pico_epaper/server.py` | 每 10 分鐘畫一張，提供 `GET /epaper.bin` |
+| `pico_epaper/show-today.ps1`、`epd5in65f_stream.py` | 從 Windows 經 USB 手動更新：由主機畫圖，再傳到 Pico（不寫入 Pico 的 flash）；可用 `-FontFile` 等參數換字型 |
+
+### 安裝
+
+```bash
+.venv/bin/python -m pip install -r requirements.txt
+mkdir -p pico_epaper/fonts     # 放入 NotoSansTC-VF.ttf（SIL OFL 1.1，不進版控）
+( umask 077; cp setting_example/AQDC-epaper-default.json setting/AQDC-epaper.json )
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # 填入 token
+sudo cp service/AQDC_epaper.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
+```
+
+### 行事曆與待辦
+
+- **行事曆**：把 iCal 私人網址填進 `setting/AQDC-epaper.json` 的 `calendar_urls`（可填多個），再重啟服務。支援重複行程，時間以台北時間顯示。
+  只接受 `https://` 或 `webcal://`（會改用 https），不跟隨轉址。
+  **這個網址等於密碼**，拿到的人就能看到整個行事曆：設定檔權限要維持 600、不要進版控；外洩時請在行事曆服務重設網址。程式不會把它寫進 log。
+- **待辦**：編輯 `setting/epaper-todo.txt`，一行一項；`#` 開頭是註解，`[x]` 開頭是已完成（不顯示）。不用重啟，下次畫圖（最多 10 分鐘）就會更新到圖片。
+- 每區最多 4 行，放不下會顯示「還有 N 項」（行程會先省略已結束的）。行事曆讀不到時顯示「行事曆讀取失敗」，不會當成沒有行程。emoji 不顯示。
+- 行程與待辦會直接顯示在電子紙上，也會經未加密的區網 HTTP 傳送，不要放不想讓人看到的內容。
+
+### 設定與限制
+
+- **換字型**：改 `render.font_file`（文字）與 `render.number_font_file`（大數字），再重啟服務。`*_weight` 只對可變字型有效。
+- **存取限制**：只綁 `host`（不接受 0.0.0.0），來源須在 `allowed_network`，並帶 `Authorization: Bearer <token>`。
+  HTTP 沒有加密，只能在家裡的區網使用，不要在路由器轉發 8095。請在路由器固定 `host` 這個 IP。
+- **回應**：成功為 200，內容 134400 bytes（每像素 4 bit，左邊像素在高 4 位元）與 `X-SHA256`，核對後再刷新。
+  401 = token 錯、403 = 來源不允許、503 = 還沒有圖或超過 `max_age_minutes` 沒更新（應保留原畫面）。
+- **面板限制**：兩次刷新至少間隔 180 秒，至少每 24 小時刷新一次，刷新後進入 sleep。
+- **測試**：`.venv/bin/python -m unittest discover -s test -p "test_epaper.py"`

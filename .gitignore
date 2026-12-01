@@ -12,3 +12,4 @@ log/
 dev-env
 pic/*
 setting/*
+pico_epaper/fonts/

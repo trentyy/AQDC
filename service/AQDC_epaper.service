@@ -1,0 +1,19 @@
+[Unit]
+Description=AQDC e-paper image service for Pico W
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/home/pi/Github/AQDC/.venv/bin/python -u -m pico_epaper.server
+WorkingDirectory=/home/pi/Github/AQDC
+StandardError=inherit
+Restart=always
+RestartSec=30
+User=pi
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
