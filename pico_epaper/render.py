@@ -23,6 +23,8 @@ DEFAULTS = {
     "number_font_weight": 700,
     "moderate_rain_mm": 10,      # 中雨下限（日雨量；沒有官方分界）
     "heavy_rain_mm": 80,         # 大雨下限（氣象署：24 小時 80 mm）
+    "co2_alert_ppm": 1000,       # 達到就用紅字提醒（室內空品標準：8 小時平均 1000 ppm）
+    "pm25_alert": 35,            # 達到就用紅字（室內空品標準：24 小時平均 35 µg/m³）
 }
 
 
@@ -157,25 +159,52 @@ class Renderer:
     # ---- 區塊 ----
     def header(self):
         day = date.fromisoformat(self.data["date"])
-        self.box(0, 0, W, 40, BLACK)
-        self.text("溫溼度與天氣", 24, WHITE, 12, 20)
-        self.text(f"{day:%Y/%m/%d} 週{WEEK[day.weekday()]}", 20, YELLOW, 588, 20, "r")
+        self.box(0, 0, W, 34, BLACK)
+        self.text("溫溼度與天氣", 22, WHITE, 12, 17)
+        self.text(f"{day:%Y/%m/%d} 週{WEEK[day.weekday()]}", 19, YELLOW, 588, 17, "r")
 
     def current(self):
         for i, p in enumerate(self.data["panels"]):
             x = i * 300
-            self.box(x + 10, 48, 6, 54, ORANGE if i == 0 else GREEN)
-            self.text(p["label"], 22, BLACK, x + 24, 62, max_w=60)
+            self.box(x + 10, 41, 6, 64, ORANGE if i == 0 else GREEN)
+            self.text(p["label"], 22, BLACK, x + 24, 55, max_w=60)
+            self.air(x, i == 0)
             if not p["time"]:
-                self.text("今天沒有資料", 20, RED, x + 90, 62, max_w=200)
+                self.text("今天沒有資料", 20, RED, x + 90, 55, max_w=200)
                 continue
-            self.text(p["time"], 16, BLACK, x + 24, 91, max_w=60)
-            self.text(f"{p['temp']:.1f}°C", 34, RED, x + 200, 65, "r", 120, True)
-            self.text(f"{p['hum']:.0f}%", 34, BLUE, x + 290, 65, "r", 84, True)
-            self.text(f"{p['tmin']:.1f}~{p['tmax']:.1f}", 15, BLACK, x + 200, 94, "r", 110)
-            self.text(f"{p['hmin']:.0f}~{p['hmax']:.0f}", 15, BLACK, x + 290, 94, "r", 80)
-        self.box(299, 46, 1, 58, BLACK)
-        self.box(0, 107, W, 1, BLACK)
+            self.text(p["time"], 16, BLACK, x + 24, 81, max_w=60)
+            self.text(f"{p['temp']:.1f}°C", 34, RED, x + 200, 56, "r", 120, True)
+            self.text(f"{p['hum']:.0f}%", 34, BLUE, x + 290, 56, "r", 84, True)
+            self.text(f"{p['tmin']:.1f}~{p['tmax']:.1f}", 15, BLACK, x + 200, 82, "r", 110)
+            self.text(f"{p['hmin']:.0f}~{p['hmax']:.0f}", 15, BLACK, x + 290, 82, "r", 80)
+        self.box(299, 40, 1, 66, BLACK)
+        self.box(0, 109, W, 1, BLACK)
+
+    def air(self, x, indoor):
+        """CO₂ 與 PM2.5；資料太舊或沒有資料時顯示「—」，超過標準用紅字。"""
+        air = self.data.get("air") or {}
+        pm = air.get("pm25_in" if indoor else "pm25_out")
+        pm_text, pm_color = "PM2.5 —", BLACK
+        if pm:
+            pm_text = f"PM2.5 {pm['value']:.0f} µg/m³"
+            if not indoor:
+                pm_text += f"（{pm['time']}）"   # 環境部資料會延遲，標出時間
+            if pm["value"] >= self.cfg["pm25_alert"]:
+                pm_color = RED
+        if not indoor:
+            self.text(pm_text, 15, pm_color, x + 24, 100, max_w=266)
+            return
+        co2, co2_text, co2_color = air.get("co2"), "CO2 —", BLACK
+        if co2:
+            co2_text = f"CO2 {co2['value']:.0f} ppm"
+            if co2["value"] >= self.cfg["co2_alert_ppm"]:
+                # 室外 PM2.5 正常才建議開窗；太高或不知道時只提醒偏高
+                outside = air.get("pm25_out")
+                can_open = outside and outside["value"] < self.cfg["pm25_alert"]
+                co2_text = f"CO2 {co2['value']:.0f} " + ("請開窗" if can_open else "偏高")
+                co2_color = RED
+        self.text(co2_text, 15, co2_color, x + 24, 100, max_w=130)
+        self.text(pm_text, 15, pm_color, x + 290, 100, "r", 130)
 
     def x(self, hour):
         return LEFT + hour / 24 * self.day_w
@@ -199,21 +228,21 @@ class Renderer:
 
     def chart(self):
         """溫度（左刻度，紅）與溼度（右刻度，藍）畫在同一張圖。"""
-        data, top, bottom = self.data, 152, 232
+        data, top, bottom = self.data, 156, 232
         for i, info in enumerate(data["days"]):
             day = date.fromisoformat(info["date"])
             name = ("昨天", "今天")[i] if i < 2 else f"{day.month}/{day.day} {WEEK[day.weekday()]}"
-            self.text(name, 17, BLACK, LEFT + (i + 0.5) * self.day_w, 119, "m", self.day_w - 4)
+            self.text(name, 17, BLACK, LEFT + (i + 0.5) * self.day_w, 121, "m", self.day_w - 4)
 
         points = [p for key in ("observed", "hourly", "blocks") for p in data[key]]
         if not points:
             raise ValueError("沒有可畫的溫溼度資料")
         temp, hum = temp_axis([p["temp"] for p in points]), hum_axis([p["hum"] for p in points])
 
-        self.box(4, 136, 14, 3, RED)
-        self.text("溫度 °C", 13, BLACK, 22, 137)
-        self.text("溼度 %", 13, BLACK, 578, 137, "r")
-        self.box(582, 136, 14, 3, BLUE)
+        self.box(4, 139, 14, 3, RED)
+        self.text("溫度 °C", 13, BLACK, 22, 140)
+        self.text("溼度 %", 13, BLACK, 578, 140, "r")
+        self.box(582, 139, 14, 3, BLUE)
         for i in range(INTERVALS + 1):
             y = bottom - i / INTERVALS * (bottom - top)
             self.dots(LEFT, y, RIGHT, y)
@@ -223,7 +252,7 @@ class Renderer:
             self.dots(self.x(i * 24), top, self.x(i * 24), bottom)
         now_x = self.x(data["now"])
         self.box(now_x, top - 4, 1, bottom - top + 5, BLACK)
-        self.text("現在", 13, BLACK, now_x, 138, "m")
+        self.text("現在", 13, BLACK, now_x, 141, "m")
         self.line("hum", hum, BLUE, top, bottom)
         self.line("temp", temp, RED, top, bottom)
 
@@ -240,13 +269,13 @@ class Renderer:
         for i, (when, label) in enumerate(rows):
             y = 342 + i * 21
             if when:
-                self.text(when, 15, BLUE, x, y, max_w=48)
+                self.text(when, 15, RED if when == "逾期" else BLUE, x, y, max_w=48)
                 self.clipped(label, 15, BLACK, x + 52, y, 226)
             else:
                 self.clipped(label, 15, BLACK, x, y, 278)
 
     def agenda(self):
-        a = self.data.get("agenda") or {"events": [], "calendar": "off", "todos": []}
+        a = self.data.get("agenda") or {"events": [], "calendar": "off", "todos": [], "todo_error": ""}
         self.box(0, 308, W, 1, BLACK)
         self.box(299, 314, 1, 98, BLACK)
 
@@ -261,11 +290,10 @@ class Renderer:
                 rows = [(None, "尚未設定行事曆")]
         self.agenda_column(10, "今日行程", rows, "行事曆讀取失敗" if a["calendar"] == "error" else "")
 
-        if a["todos"] is None:
-            self.agenda_column(310, "待辦事項", [], "待辦讀取失敗")
-        else:
-            todos = [(None, "□ " + t) for t in a["todos"]]
-            self.agenda_column(310, "待辦事項", todos or [(None, "沒有待辦事項")], "")
+        todos = [(t["when"], t["title"]) if t["when"] else (None, "□ " + t["title"]) for t in a["todos"]]
+        if not todos and not a["todo_error"]:   # 讀取失敗時不能說沒有待辦
+            todos = [(None, "沒有待辦事項")]
+        self.agenda_column(310, "待辦事項", todos, a["todo_error"])
 
     def rain_row(self):
         for i, info in enumerate(self.data["days"]):

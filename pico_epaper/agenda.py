@@ -1,4 +1,4 @@
-"""今天的行事曆（iCal 私人網址）與待辦（文字檔），只讀取、不寫入。
+"""今天的行事曆（iCal 私人網址）與待辦（Google Tasks、文字檔），只讀取、不寫入。
 
 iCal 私人網址等於密碼：只放在 setting/AQDC-epaper.json（權限 600），不寫進 log 或錯誤訊息。
 """
@@ -11,6 +11,8 @@ import icalendar
 import recurring_ical_events
 import requests
 from loguru import logger
+
+from pico_epaper import gtasks
 
 TZ = ZoneInfo("Asia/Taipei")
 MAX_ICS_BYTES = 10 * 1024 * 1024
@@ -131,8 +133,20 @@ def load_events(urls, now):
     return events, status
 
 
+TASKS_ERRORS = {"expired": "Google 授權已失效", "error": "Google Tasks 讀取失敗"}
+
+
+def collect_todos(cfg, today):
+    """合併 Google Tasks 與待辦檔；回傳 (待辦, 錯誤訊息)。其中一個失敗時，另一個仍會顯示。"""
+    tasks, status = gtasks.load(cfg.get("google_tasks_file") or gtasks.DEFAULT_FILE, today)
+    todos = [{"when": t["when"], "title": clean(t["title"]) or "（無標題）"} for t in tasks]
+    from_file = load_todos(cfg.get("todo_file") or DEFAULT_TODO_FILE)
+    todos += [{"when": "", "title": t} for t in from_file or []]
+    return todos, TASKS_ERRORS.get(status) or ("待辦檔讀取失敗" if from_file is None else "")
+
+
 def collect_agenda(cfg, now=None):
     now = now or datetime.now(TZ)
     events, status = load_events(cfg.get("calendar_urls") or [], now)
-    return {"events": events, "calendar": status,
-            "todos": load_todos(cfg.get("todo_file") or DEFAULT_TODO_FILE)}
+    todos, todo_error = collect_todos(cfg, now.astimezone(TZ).date())
+    return {"events": events, "calendar": status, "todos": todos, "todo_error": todo_error}

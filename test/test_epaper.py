@@ -1,13 +1,16 @@
 """電子紙測試：python -m unittest discover -s test -p "test_epaper.py"（在專案根目錄執行）"""
 import hashlib
 import ipaddress
+import json
 import os
+import socket
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
@@ -16,6 +19,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from PIL import Image  # noqa: E402
 
 from pico_epaper import agenda as A  # noqa: E402
+from pico_epaper import gtasks as G  # noqa: E402
+from pico_epaper import gtasks_auth as GA  # noqa: E402
 from pico_epaper import render as R  # noqa: E402
 from pico_epaper import server as S  # noqa: E402
 from pico_epaper import waiting_image as WI  # noqa: E402
@@ -75,13 +80,35 @@ class RenderTest(unittest.TestCase):
     @unittest.skipUnless(os.path.exists(R.DEFAULTS["font_file"]), "沒有字型檔")
     def test_render_all_states(self):
         many = [{"time": "09:00", "title": "很長的行程名稱" * 10, "ended": True}] * 6
-        for agenda in (None,
-                       {"events": [], "calendar": "ok", "todos": []},
-                       {"events": many, "calendar": "ok", "todos": ["待辦"] * 9},
-                       {"events": many[:2], "calendar": "error", "todos": None}):
+        todo = [{"when": w, "title": "很長的待辦" * 10} for w in ("逾期", "今天", "", "", "")]
+        agendas = (None,
+                   {"events": [], "calendar": "ok", "todos": [], "todo_error": ""},
+                   {"events": many, "calendar": "ok", "todos": todo, "todo_error": "Google 授權已失效"},
+                   {"events": many[:2], "calendar": "error", "todos": [], "todo_error": "待辦檔讀取失敗"})
+        for agenda in agendas:
             with self.subTest(agenda=agenda):
                 data = {**sample(), "agenda": agenda}
                 self.assertEqual(len(R.pack(R.render(data))), 134400)
+
+    def air_texts(self, air, indoor=True):
+        r = R.Renderer({**sample(), "air": air})
+        with mock.patch.object(r, "text") as text:
+            r.air(0, indoor)
+        return [(c.args[0], c.args[2]) for c in text.call_args_list]
+
+    def test_air(self):
+        def v(value):
+            return {"value": value, "time": "17:00"}
+
+        self.assertEqual(self.air_texts({"co2": v(565), "pm25_in": v(1)}),
+                         [("CO2 565 ppm", R.BLACK), ("PM2.5 1 µg/m³", R.BLACK)])
+        self.assertEqual(self.air_texts(None), [("CO2 —", R.BLACK), ("PM2.5 —", R.BLACK)])
+        self.assertEqual(self.air_texts({"co2": v(1000), "pm25_out": v(10), "pm25_in": v(35)}),
+                         [("CO2 1000 請開窗", R.RED), ("PM2.5 35 µg/m³", R.RED)])
+        # 室外 PM2.5 太高或沒有資料時，不建議開窗
+        for outside in (v(50), None):
+            self.assertEqual(self.air_texts({"co2": v(1200), "pm25_out": outside})[0], ("CO2 1200 偏高", R.RED))
+        self.assertEqual(self.air_texts({"pm25_out": v(16)}, False), [("PM2.5 16 µg/m³（17:00）", R.BLACK)])
 
 
 ICS = """BEGIN:VCALENDAR
@@ -178,6 +205,144 @@ class AgendaTest(unittest.TestCase):
                 A.download("webcal://calendar.example/x.ics")
             self.assertEqual(get.call_args.args[0], "https://calendar.example/x.ics")
             self.assertFalse(get.call_args.kwargs["allow_redirects"])
+
+
+class FakeResponse:
+    def __init__(self, data, status=200):
+        self.data, self.status_code = data, status
+
+    def json(self):
+        return self.data
+
+
+class GoogleTasksTest(unittest.TestCase):
+    today = date(2026, 12, 1)
+    cred = {"client_id": "id", "client_secret": "SECRET-client", "refresh_token": "SECRET-refresh"}
+
+    def load(self, get=None, post=None):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(G, "logger") as log, \
+                mock.patch.object(G.requests, "get", side_effect=get) as self.get, \
+                mock.patch.object(G.requests, "post", side_effect=post):
+            path = os.path.join(d, "t.json")
+            with open(path, "w") as f:
+                json.dump(self.cred, f)
+            result = G.load(path, self.today)
+        self.assertNotIn("SECRET", str(log.mock_calls))
+        return result
+
+    def test_select(self):
+        tasks = [
+            {"title": "沒日期 1"}, {"title": "未來", "due": "2026-12-02T00:00:00.000Z"},
+            {"title": "今天", "due": "2026-12-01T00:00:00.000Z"},
+            {"title": "逾期新", "due": "2026-11-30T00:00:00.000Z"},
+            {"title": "逾期舊", "due": "2026-10-01T00:00:00.000Z"},
+            {"title": "完成", "status": "completed"}, {"title": "刪除", "deleted": True},
+            {"title": " "}, {"title": "沒日期 2"},
+        ]
+        self.assertEqual([(t["when"], t["title"]) for t in G.select(tasks, self.today)],
+                         [("逾期", "逾期舊"), ("逾期", "逾期新"), ("今天", "今天"),
+                          ("", "沒日期 1"), ("", "沒日期 2")])
+
+    def test_load_all_lists_and_pages(self):
+        pages = [FakeResponse({"items": [{"id": "a/b"}, {"id": "c"}]}),
+                 FakeResponse({"items": [{"title": "1"}], "nextPageToken": "p2"}),
+                 FakeResponse({"items": [{"title": "2"}]}), FakeResponse({})]
+        todos, status = self.load(pages, [FakeResponse({"access_token": "SECRET-access"})])
+        self.assertEqual(([t["title"] for t in todos], status), (["1", "2"], "ok"))
+        self.assertEqual(self.get.call_args_list[1].args[0], G.API + "lists/a%2Fb/tasks")
+        for call in self.get.call_args_list:
+            self.assertFalse(call.kwargs["allow_redirects"])
+
+    def test_failures(self):
+        ok = [FakeResponse({"access_token": "SECRET-access"})]
+        self.assertEqual(self.load(post=[FakeResponse({"error": "invalid_grant"}, 400)]), ([], "expired"))
+        self.assertEqual(self.load(post=[FakeResponse({"error": "invalid_client"}, 401)]), ([], "error"))
+        self.assertEqual(self.load(post=G.requests.ConnectionError("SECRET")), ([], "error"))
+        self.assertEqual(self.load([FakeResponse({"error": "SECRET"}, 403)], ok), ([], "error"))
+        # 任何一個清單失敗就整個算失敗，不顯示不完整的內容
+        self.assertEqual(self.load([FakeResponse({"items": [{"id": "a"}, {"id": "b"}]}),
+                                    FakeResponse({"items": [{"title": "1"}]}), FakeResponse({}, 500)], ok),
+                         ([], "error"))
+        self.assertEqual(G.load("no/such/file.json", self.today), ([], "off"))
+
+    def test_merge_with_file(self):
+        tasks = [{"when": "今天", "title": "回信 📧"}]
+        for status, from_file, expected in (
+                ("ok", ["買牛奶"], (2, "")), ("off", [], (1, "")),
+                ("expired", ["買牛奶"], (2, "Google 授權已失效")),
+                ("error", None, (1, "Google Tasks 讀取失敗")), ("ok", None, (1, "待辦檔讀取失敗"))):
+            with mock.patch.object(A.gtasks, "load", return_value=(tasks, status)), \
+                    mock.patch.object(A, "load_todos", return_value=from_file):
+                todos, error = A.collect_todos({}, self.today)
+            self.assertEqual((len(todos), error), expected)
+            self.assertEqual(todos[0], {"when": "今天", "title": "回信"})
+
+
+class GoogleAuthTest(unittest.TestCase):
+    client = {"client_id": "id", "client_secret": "s"}
+
+    def test_client_json(self):
+        self.assertEqual(GA.read_client(json.dumps({"installed": {**self.client, "x": 1}})), self.client)
+        for bad in ("", "[]", "{}", json.dumps({"web": self.client})):
+            with self.subTest(bad), self.assertRaises(GA.SetupError):
+                GA.read_client(bad)
+
+    def callback(self, queries):
+        """依序送出瀏覽器請求，回傳 (授權碼或例外, 各請求的狀態碼)。"""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        statuses = []
+
+        def browser():
+            for q in queries:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}{q}", timeout=5) as r:
+                        statuses.append(r.status)
+                except urllib.error.HTTPError as e:
+                    with e:
+                        statuses.append(e.code)
+
+        thread = threading.Thread(target=browser, daemon=True)
+        try:
+            result = GA.wait_for_code(port, "good", thread.start, wait_seconds=10)
+        except GA.SetupError as e:
+            result = e
+        thread.join(5)
+        return result, statuses
+
+    def test_callback_requires_state(self):
+        self.assertEqual(self.callback(["/favicon.ico", "/?code=evil", "/?code=evil&state=bad",
+                                        "/x?code=evil&state=good", "/?code=real&state=good"]),
+                         ("real", [400, 400, 400, 400, 200]))
+
+    def test_callback_denied(self):
+        result, _ = self.callback(["/?error=access_denied&state=good"])
+        self.assertIsInstance(result, GA.SetupError)
+
+    def test_exchange_checks_scope_and_refresh_token(self):
+        good = {"scope": "openid " + G.SCOPE, "refresh_token": "r"}
+        cases = ((good, 200, True), ({**good, "scope": "openid"}, 200, False),
+                 ({"scope": G.SCOPE}, 200, False), ({"error": "x"}, 400, False))
+        for data, status, ok in cases:
+            with self.subTest(data=data), \
+                    mock.patch.object(GA.requests, "post", return_value=FakeResponse(data, status)) as post:
+                if ok:
+                    self.assertEqual(GA.exchange(self.client, "c", "v", "http://127.0.0.1:1"),
+                                     {**self.client, "refresh_token": "r"})
+                    self.assertEqual(post.call_args.kwargs["data"]["code_verifier"], "v")
+                else:
+                    with self.assertRaises(GA.SetupError):
+                        GA.exchange(self.client, "c", "v", "http://127.0.0.1:1")
+
+    @unittest.skipIf(os.name == "nt", "Windows 沒有 POSIX 檔案權限")
+    def test_saved_file_is_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.json")
+            GA.save(path, {"refresh_token": "1"})
+            GA.save(path, {"refresh_token": "2"})
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            self.assertEqual(os.listdir(d), ["t.json"])
 
 
 class ScreensTest(unittest.TestCase):

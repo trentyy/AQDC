@@ -291,7 +291,7 @@ sudo systemctl restart grafana-server
 ## 電子紙（Pico W + Pico-ePaper-5.65）
 
 rpi4-4g 查資料並畫成 600x448、7 色的圖，Pico W 用 HTTP 下載後顯示；Pico 不連資料庫，也不存字型。
-畫面：室內外目前溫溼度、昨天到未來 3 天的室外溫溼度線（同一張圖，左刻度溫度、右刻度溼度；實線觀測、虛線預報）、
+畫面：室內外目前溫溼度、室內 CO₂ 與室內外 PM2.5、昨天到未來 3 天的室外溫溼度線（同一張圖，左刻度溫度、右刻度溼度；實線觀測、虛線預報）、
 每天的雨、今天的行程與待辦。
 昨天與今天用實測日雨量分小 / 中 / 大雨，之後依氣象署預報只分有雨 / 無雨。
 
@@ -313,7 +313,8 @@ MicroPython 的 `SPI(1)` 預設把 GP8 當 MISO，必須先建立 SPI，再把 G
 | 檔案 | 用途 |
 |---|---|
 | `pico_epaper/today.py` | 查資料庫與氣象署 |
-| `pico_epaper/agenda.py` | 讀取今天的行事曆（iCal）與待辦檔 |
+| `pico_epaper/agenda.py` | 讀取今天的行事曆（iCal）與待辦（Google Tasks、待辦檔） |
+| `pico_epaper/gtasks.py`、`gtasks_auth.py`、`setup-google-tasks.ps1` | 讀取 Google Tasks（唯讀）、取得授權、從 Windows 執行授權的腳本 |
 | `pico_epaper/render.py` | 用 Pillow 畫圖；預覽：`.venv/bin/python -m pico_epaper.render out.png [--data 資料.json]` |
 | `pico_epaper/server.py` | 每 10 分鐘畫一張，提供 `GET /epaper.bin` |
 | `pico_epaper/show-today.ps1`、`epd5in65f_stream.py` | 從 Windows 經 USB 手動更新：由主機畫圖，再傳到 Pico（不寫入 Pico 的 flash）；可用 `-FontFile` 等參數換字型 |
@@ -361,10 +362,36 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
   只接受 `https://` 或 `webcal://`（會改用 https），不跟隨轉址。
   **這個網址等於密碼**，拿到的人就能看到整個行事曆：設定檔權限要維持 600、不要進版控；外洩時請在行事曆服務重設網址。程式不會把它寫進 log。
 - **待辦**：編輯 `setting/epaper-todo.txt`，一行一項；`#` 開頭是註解，`[x]` 開頭是已完成（不顯示）。不用重啟，下次畫圖（最多 10 分鐘）就會更新到圖片。
+- **Google Tasks**：設定方式見下一節。順序是逾期（紅字）→ 今天到期 → 沒有日期，未來才到期的不顯示；後面接著待辦檔的項目。
+  Google 的 API 不提供待辦的時間，只有日期。讀取失敗或授權失效時，會在「待辦事項」旁邊用紅字標示，待辦檔的項目仍會顯示。
 - 每區最多 4 行，放不下會顯示「還有 N 項」（行程會先省略已結束的）。行事曆讀不到時顯示「行事曆讀取失敗」，不會當成沒有行程。emoji 不顯示。
 - 行程與待辦會直接顯示在電子紙上，也會經未加密的區網 HTTP 傳送，不要放不想讓人看到的內容。
 
+### Google Tasks
+
+只需設定一次，需要自己登入 Google 操作（選單名稱可能會變）：
+
+1. 到 [Google Cloud Console](https://console.cloud.google.com/) 建立專案，再[啟用 Google Tasks API](https://console.cloud.google.com/flows/enableapi?apiid=tasks.googleapis.com)。
+2. **Google Auth platform → Branding → Get started**：填應用程式名稱與 email。**Audience** 選 **Personal（個人模式）**：只給自己用，不需審核，授權也沒有 7 天期限；**選了就不能改成其他模式**。
+   沒有 Personal 可選時，選 **External**，再按 **Publish app** 改成正式版。停在「測試中」的話，授權 7 天後會失效；改成正式版之後要重新授權。
+3. **Data Access → Add or remove scopes**：加入 `https://www.googleapis.com/auth/tasks.readonly`。
+4. **Clients → Create client → Desktop app**，下載 JSON。
+5. 在 Windows 用 PowerShell 7 執行，並在瀏覽器登入、允許查看工作：
+   ```powershell
+   ./pico_epaper/setup-google-tasks.ps1 -SshHost pi@rpi4-4g -ClientJson $HOME\Downloads\client_secret_xxx.json
+   ```
+6. 看到「授權完成並已測試」後，刪除下載的 JSON。不用重啟服務，10 分鐘內會更新到圖片。
+
+- 授權存在主機的 `setting/google-tasks.json`（權限 600），**等於密碼**，不要分享或放進版控。權限只有讀取 Tasks，不能修改。
+- 登入結果經 SSH 通道送回主機，只在 127.0.0.1 接收，並使用 PKCE 與 state。
+- 停用：到 [Google 帳戶的第三方連結](https://myaccount.google.com/connections)移除這個應用程式，再刪除 `setting/google-tasks.json`。
+- 官方說明：[桌面應用程式的 OAuth](https://developers.google.com/identity/protocols/oauth2/native-app)、[什麼情況不需審核](https://support.google.com/cloud/answer/13464323)、[發布狀態與期限](https://support.google.com/cloud/answer/15549945)。
+
 ### 設定與限制
+
+- **空氣品質**：CO₂、室內 PM2.5 超過 15 分鐘沒更新，或室外 PM2.5 超過 3 小時沒更新，就顯示「—」（室外會標出資料時間）。
+  即時值達到 `render.co2_alert_ppm`（預設 1000）或 `render.pm25_alert`（預設 35）時用紅字。這兩個數字借用室內空品標準，但標準看的是 8 小時與 24 小時平均，所以紅字只是提醒，不代表超標。
+  CO₂ 偏高、而且室外 PM2.5 低於門檻時，才會建議開窗。畫面寫成「CO2」，因為 Noto Sans TC 沒有「₂」。
 
 - **換字型**：改 `render.font_file`（文字）與 `render.number_font_file`（大數字），再重啟服務。`*_weight` 只對可變字型有效。
 - **存取限制**：只綁 `host`（不接受 0.0.0.0），來源須在 `allowed_network`，並帶 `Authorization: Bearer <token>`。

@@ -17,6 +17,8 @@ FORECAST_3D = "F-D0047-053"   # 新竹市各區未來 3 天（逐時 / 3 小時�
 FORECAST_1W = "F-D0047-055"   # 新竹市各區未來 1 週（每 12 小時）
 TOWN = "東區"                 # 國三S103K 所在的區
 DAYS = 5                      # 昨天、今天、未來 3 天
+INDOOR_MAX_MINUTES = 15       # 室內 CO₂ / PM2.5 超過這個時間沒更新就不顯示
+OUTDOOR_MAX_MINUTES = 180     # 環境部每小時一筆，發布也會延遲
 
 
 class DataError(Exception):
@@ -74,6 +76,16 @@ def _collect(setting, cur):
         return {"label": label, "source": source, "time": last[0].strftime("%H:%M"),
                 "temp": float(last[1]), "hum": float(last[2]),
                 "tmin": tmin, "tmax": tmax, "hmin": hmin, "hmax": hmax}
+
+    # ---- CO₂ 與 PM2.5 ----
+    def latest(table, column, max_minutes, low, high):
+        """最近 max_minutes 分鐘內最新的合理數值；太舊或沒有資料則為 None。"""
+        cur.execute(f"SELECT time, `{column}` FROM `{table}` "
+                    f"WHERE time BETWEEN NOW() - INTERVAL %s MINUTE AND NOW() + INTERVAL 5 MINUTE "
+                    f"AND `{column}` BETWEEN %s AND %s ORDER BY time DESC LIMIT 1",
+                    (max_minutes, low, high))
+        row = cur.fetchone()
+        return {"value": float(row[1]), "time": row[0].strftime("%H:%M")} if row else None
 
     # ---- 室外逐時觀測（昨天 0 時起）----
     def observed():
@@ -192,6 +204,11 @@ def _collect(setting, cur):
             current("室外", table_name(setting, "cwa_Home"), "DateTime",
                     "AirTemperature", "RelativeHumidity", "氣象署"),
         ],
+        "air": {
+            "co2": latest("home_mhz19b", "co2", INDOOR_MAX_MINUTES, 300, 5000),
+            "pm25_in": latest("home_pms7003", "pm2_5", INDOOR_MAX_MINUTES, 0, 1000),
+            "pm25_out": latest(table_name(setting, "epa_Home"), "PM2_5", OUTDOOR_MAX_MINUTES, 0, 1000),
+        },
         "observed": obs, "hourly": hourly, "blocks": blocks, "days": days,
     }
 

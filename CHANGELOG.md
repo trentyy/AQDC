@@ -1,5 +1,32 @@
 # 修改紀錄
 
+## 2026-12-01 總結：Pico W 電子紙
+
+在 Waveshare Pico-ePaper-5.65 顯示家裡的溫溼度、空氣品質、天氣預報、行程與待辦。
+rpi4-4g 查資料並畫圖，Pico W 透過 Wi-Fi 下載後顯示；也可以從 Windows 經 USB 更新。細節見下面三節與 README「電子紙」。
+
+| 項目 | 狀態 |
+|---|---|
+| Pi 端：查資料、畫圖、圖片服務（`AQDC_epaper`） | 已部署並實測 |
+| 畫面：溫溼度線圖、雨量圖示、CO₂ / PM2.5、行程與待辦 | 已在實機顯示 |
+| 行事曆（iCal） | 已設定並讀取成功 |
+| Pico 端：Wi-Fi 下載、開機圖、問題畫面 | 已安裝；在家裡用 Wi-Fi 下載還沒實測 |
+| 經 USB 更新、備份與安裝腳本 | 已實測 |
+| Google Tasks | 程式已部署；待使用者登入授權 |
+| 測試 | 97 項通過（Pi 上執行） |
+
+**接下來：**
+1. 在路由器確認有開 2.4 GHz，並把 `192.168.31.14` 固定給 rpi4-4g。
+2. Pico W 在家接上電源，確認能透過 Wi-Fi 更新（約 4 分鐘後出現正常頁面）。
+3. 完成 Google Tasks 授權（步驟見 README），再確認待辦有顯示。
+4. 在家測試成功後，刪除 Windows 上不再需要的 Pico 備份（內含 Wi-Fi 密碼與下載金鑰）。
+
+## 2026-12-01 電子紙：空氣品質與 Google Tasks
+
+- 上方新增室內 CO₂、室內與室外 PM2.5；資料太舊時顯示「—」，偏高時用紅字，行事曆區的大小不變。
+- 待辦可讀取 Google Tasks（唯讀），與待辦檔合併顯示。新增 `gtasks.py`、`gtasks_auth.py`、`setup-google-tasks.ps1`，沒有新增套件。設定步驟見 README「Google Tasks」。
+- 已部署到 rpi4-4g，97 項測試通過。授權流程用假的用戶端資料測過 SSH 通道、state 檢查與取消授權；**還沒用真的 Google 帳號授權**（待使用者操作）。
+
 ## 2026-12-01 電子紙：Pico W 端
 
 - 新增 `pico_epaper/pico/`（`main.py`、`epaper_client.py`、`epd5in65f.py`）、`install-pico.ps1`、`pico-serial.ps1`、`waiting_image.py`、`test/test_pico_client.py`。說明見 README「Pico W 端」。
@@ -17,7 +44,7 @@
 - README「電子紙」加入微雪官網的電子紙與 Pico W 連結。
 - Pico 驅動注意：MicroPython 的 `SPI(1)` 預設把 GP8（面板 DC）當 MISO，必須先建立 SPI 再設定 DC。
 - rpi4-4g 部署：Pillow 與 iCal 相關套件裝進 `.venv`（原有套件未變動）；字型在 `pico_epaper/fonts/`；`setting/AQDC-epaper.json`（權限 600，token 隨機產生）；`AQDC_epaper` 已啟用，只綁 `192.168.31.14:8095`。已實測：正確 token 可下載且 SHA-256 一致，沒有或錯誤的 token 回 401，`127.0.0.1`、Tailscale 與無線 IP 都連不到。尚未用 Pico W 實際下載；行事曆已填入並讀取成功。
-- 這次的檔案是用 scp 複製到 Pi，還沒進 git。之後用 git 更新 Pi 前，要先移開 Pi 上同名的未追蹤檔案（`pico_epaper/` 的程式、service、設定範例、測試），否則 `git merge` 會拒絕覆蓋；`pico_epaper/fonts/` 與 `setting/` 要保留。
+- 電子紙的檔案是用 scp 複製到 Pi，Pi 上的 git 還沒有追蹤它們。之後用 git 更新 Pi 前，要先移開 Pi 上同名的未追蹤檔案（`pico_epaper/` 的程式、service、設定範例、測試），否則 `git merge` 會拒絕覆蓋；`pico_epaper/fonts/` 與 `setting/` 要保留。
 
 ## 2026-11-20 除濕機自動開關排程、開 / 關機鍵與開關紀錄
 
@@ -154,7 +181,7 @@
   - `aqdc-api` 仍以 `debug=True` 對 `0.0.0.0` 開放；MariaDB 的 `AQDC@'%'` 未限縮來源。
   - Grafana 警報 email 的 SMTP 密碼失效（Gmail 535）。
   - （2026-12-01 新增，待定）電子紙自動更新：Pico W 放在家裡，透過 Wi-Fi 向 rpi4-4g 下載圖片。**Pi 端與 Pico 端都已完成並安裝**（見 2026-12-01），只差在家裡實測。回家後要確認：
-    - 修好 Pico W 的 Wi-Fi：2026-12-01 實測 Pico 的 Wi-Fi 正常（掃到 16 個 2.4 GHz 基地台），但掃不到 `main.py` 設定的家用 Wi-Fi。當時電腦在校園網路，Pico 若在電腦旁就不在家用 Wi-Fi 範圍內；rpi4-4g 在家掃描兩次也只看到 `Trent_WAP_5G`（結果可能不完整），需到路由器確認有開 2.4 GHz（Pico W 不支援 5 GHz），並把 `192.168.31.14` 固定給 rpi4-4g。
+    - 修好 Pico W 的 Wi-Fi：2026-12-01 實測 Pico 的 Wi-Fi 正常（掃到 16 個 2.4 GHz 基地台），但掃不到 `main.py` 設定的家用 Wi-Fi。測試時不在家，這是預期結果；rpi4-4g 在家掃描兩次也只看到 `Trent_WAP_5G`（結果可能不完整），需到路由器確認有開 2.4 GHz（Pico W 不支援 5 GHz），並把 `192.168.31.14` 固定給 rpi4-4g。
     - Pico 不在家時，無法直接連到 rpi4-4g（Tailscale / 家用區網），需要有驗證的 HTTPS 下載網址，或由電腦經 USB 更新。
     - 目前用 `install-pico.ps1 -Ssid` 經 USB 設定 Wi-Fi。不接電腦的設定方式（未決定）：藍牙（BLE）或 Pico 自己開熱點的設定網頁。目前的 MicroPython v1.20.0 沒有 `bluetooth` 模組，用 BLE 需先備份並更新韌體；傳送密碼必須加密，且只在設定模式開放。
     - 兩次刷新至少間隔 180 秒、至少每 24 小時刷新一次，刷新後讓面板進入 sleep。
