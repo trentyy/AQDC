@@ -122,10 +122,10 @@ class RenderTest(unittest.TestCase):
         return [c.args[0] for c in text.call_args_list if c.args[1] == 15]
 
     def test_temperature_ranges(self):
-        # 室內是今天的實測範圍；室外是今天的預報範圍（JSON 會把 tuple 變成 list）
-        self.assertEqual(self.range_texts({"forecast": [18.0, 27.0]}),
-                         ["22.2~23.6", "62~76", "預報 18~27", "65~90"])
-        self.assertEqual(self.range_texts({"forecast": None})[2], "預報 —")
+        # 室內是今天的實測範圍；室外溫溼度都是今天的預報範圍（JSON 會把 tuple 變成 list）
+        self.assertEqual(self.range_texts({"forecast": {"temp": [18.0, 27.0], "hum": [61.0, 95.0]}}),
+                         ["22.2~23.6", "62~76", "預報 18~27", "61~95"])
+        self.assertEqual(self.range_texts({"forecast": {"temp": None, "hum": None}})[2:], ["預報 —", "—"])
 
 
 class ForecastRangeTest(unittest.TestCase):
@@ -133,18 +133,24 @@ class ForecastRangeTest(unittest.TestCase):
         return [(datetime(2026, 12, day, h), None, {"Temperature": str(t)}) for h, t in hour_temps]
 
     def test_keeps_past_hours_and_resets_next_day(self):
-        cache = {"date": None, "temps": {}}
+        cache = {"date": None, "values": {}}
         today0 = datetime(2026, 12, 2)
+        t = "Temperature"
         # 05:00 發布：06~23 時，加上明天的資料（不算）
         early = self.rows(2, [(6, 18), (13, 27), (23, 20)]) + self.rows(3, [(0, 15)])
-        self.assertEqual(T.forecast_range(early, today0, cache), (18.0, 27.0))
+        self.assertEqual(T.forecast_range(early, today0, t, cache), (18.0, 27.0))
         # 17:00 發布只從 18 時開始；白天的最高溫要保留，同一小時以新預報為準
-        late = self.rows(2, [(18, 22), (23, 19)]) + [(datetime(2026, 12, 2, 21), None, {"Temperature": "-"})]
-        self.assertEqual(T.forecast_range(late, today0, cache), (18.0, 27.0))
-        self.assertEqual(cache["temps"][23], 19.0)
+        late = self.rows(2, [(18, 22), (23, 19)]) + [(datetime(2026, 12, 2, 21), None, {t: "-"})]
+        self.assertEqual(T.forecast_range(late, today0, t, cache), (18.0, 27.0))
+        self.assertEqual(cache["values"][t][23], 19.0)
+        # 溼度分開記錄，不會和溫度混在一起
+        hum = [(datetime(2026, 12, 2, 6), None, {"RelativeHumidity": "95"}),
+               (datetime(2026, 12, 2, 14), None, {"RelativeHumidity": "61"})]
+        self.assertEqual(T.forecast_range(hum, today0, "RelativeHumidity", cache), (61.0, 95.0))
+        self.assertEqual(T.forecast_range([], today0, t, cache), (18.0, 27.0))
         # 隔天重新累積
-        self.assertEqual(T.forecast_range(self.rows(3, [(1, 14)]), datetime(2026, 12, 3), cache), (14.0, 14.0))
-        self.assertIsNone(T.forecast_range([], datetime(2026, 12, 4), cache))
+        self.assertEqual(T.forecast_range(self.rows(3, [(1, 14)]), datetime(2026, 12, 3), t, cache), (14.0, 14.0))
+        self.assertIsNone(T.forecast_range([], datetime(2026, 12, 4), t, cache))
 
 
 ICS = """BEGIN:VCALENDAR

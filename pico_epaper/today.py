@@ -25,25 +25,26 @@ class DataError(Exception):
     """查不到資料；訊息已遮蔽金鑰，可以直接寫進 log。"""
 
 
-# 今天各小時最新的預報溫度。氣象署每 6 小時發布一次，新預報只從發布後開始，
+# 今天各小時最新的預報值（溫度、溼度）。氣象署每 6 小時發布一次，新預報只從發布後開始，
 # 所以要記住已經過去的小時，晚上才仍是全天的範圍（server.py 長駐時有效，重啟後從當時的預報重新累積）
-_TODAY_FORECAST = {"date": None, "temps": {}}
+_TODAY_FORECAST = {"date": None, "values": {}}
 
 
-def forecast_range(rows, today0, cache=_TODAY_FORECAST):
-    """今天逐時預報的 (最低, 最高) 溫；rows 是 [(時間, 結束, {"Temperature": ...}), ...]。
+def forecast_range(rows, today0, key, cache=_TODAY_FORECAST):
+    """今天逐時預報 key（Temperature / RelativeHumidity）的 (最低, 最高)；rows 是 [(時間, 結束, {key: ...}), ...]。
     新預報蓋掉同一小時的舊值，不在新預報裡的小時保留舊值；沒有資料時回傳 None。"""
     if cache["date"] != today0.date():
-        cache["date"], cache["temps"] = today0.date(), {}
+        cache["date"], cache["values"] = today0.date(), {}
+    hours = cache["values"].setdefault(key, {})
     end = today0 + timedelta(days=1)
     for begin, _, v in rows:
         if today0 <= begin < end:
             try:
-                cache["temps"][begin.hour] = float(v["Temperature"])
+                hours[begin.hour] = float(v[key])
             except (KeyError, TypeError, ValueError):
                 pass
-    temps = cache["temps"].values()
-    return (min(temps), max(temps)) if temps else None
+    values = hours.values()
+    return (min(values), max(values)) if values else None
 
 
 def collect():
@@ -206,7 +207,9 @@ def _collect(setting, cur):
 
     outdoor = current("室外", table_name(setting, "cwa_Home"), "DateTime",
                       "AirTemperature", "RelativeHumidity", "氣象署")
-    outdoor["forecast"] = forecast_range(f3["溫度"], today0)   # 畫面上的溫度範圍用今天的預報
+    # 畫面上的室外溫溼度範圍用今天的預報
+    outdoor["forecast"] = {"temp": forecast_range(f3["溫度"], today0, "Temperature"),
+                           "hum": forecast_range(f3["相對濕度"], today0, "RelativeHumidity")}
 
     days = []
     for i in range(DAYS):
