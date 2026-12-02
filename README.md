@@ -353,7 +353,10 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
   `python -m pico_epaper.waiting_image 原圖 預覽資料夾 screens.bin --title 文字 [--title-bottom 0.18]`
 - 用 `show-today.ps1` 經 USB 更新後，Pico 會停在 REPL 以保留畫面；至少等 3 分鐘再重新插電，就會恢復自動更新。
 - **供電**：用穩定的 5V USB 充電器（1A 以上）接 Pico W 的 Micro-USB。插在 rpi4-4g 的 USB 也可以（只用來供電，資料仍走 Wi-Fi）。
-  不建議用行動電源（電流太小時可能自動關閉）；目前的程式在等待時沒有進入低功耗模式，不適合用電池長期供電。
+  不建議用行動電源（電流太小時可能自動關閉）。直接用電池供電只能撐約 2～3 週，需要再加定時斷電電路（尚未實作）。
+- **省電**：下載後用 `deinit()` 切斷無線晶片電源；等待時用 `machine.lightsleep`。如果 USB 連著電腦，新版 MicroPython 會保持 USB 連線。
+  在 `epaper_config.json` 加 `"wifi_power_off": false` 或 `"light_sleep": false`，可以個別關閉這兩項。
+  如果改版後 Wi-Fi 常常連不上，先關閉 `wifi_power_off`。
 - 測試：`.venv/bin/python -m unittest discover -s test -p "test_pico_client.py"`
 
 ### 行事曆與待辦

@@ -1,7 +1,9 @@
 # 定時從 AQDC 主機下載圖片，核對後才刷新電子紙（MicroPython，Pico W）。
 #
 # 設定檔 /epaper_config.json（含 Wi-Fi 密碼與下載金鑰，不進版控，不要印出來）：
-#   ssid, password, host, port, token, interval_minutes（預設 30）, country（預設 TW）
+#   ssid, password, host, port, token, interval_minutes（預設 30）, country（預設 TW）,
+#   wifi_power_off（預設 true：用完 Wi-Fi 就切斷無線晶片電源）,
+#   light_sleep（預設 true：等待時用 lightsleep 省電）
 #
 # 畫面：開機先顯示 /screens.bin 裡的開機圖，資料下載並核對完成後換成正常頁面。
 # 失敗時顯示同一張圖，但上方文字換成目前的問題：開機後還沒成功過 → 第一次失敗就顯示；
@@ -91,16 +93,42 @@ def wifi_on(cfg):
         raise Trouble({-2: 'wifi_not_found', -3: 'wifi_password', 2: 'wifi_no_ip'}.get(st, 'wifi_failed'),
                       'Wi-Fi status %d' % st)
     except BaseException:
-        wifi_off(wlan)
+        wifi_off(wlan, cfg)
         raise
 
 
-def wifi_off(wlan):
+def wifi_off(wlan, cfg):
+    """中斷連線；wifi_power_off 時再用 deinit() 切斷無線晶片電源（active(False) 不會斷電）。"""
     try:
         wlan.disconnect()
         wlan.active(False)
     except OSError as e:
         print('Wi-Fi off:', e)
+    if cfg.get('wifi_power_off', True):
+        try:
+            wlan.deinit()
+        except Exception as e:   # 舊版 MicroPython 沒有 deinit()
+            print('Wi-Fi power off:', type(e).__name__, e)
+
+
+def pause(cfg, seconds):
+    """等待 seconds 秒。light_sleep 時用 lightsleep 省電；
+    USB 連著電腦時，新版 MicroPython 會保持 USB 連線，仍可用 Ctrl-C 中斷。
+    lightsleep 可能提早返回（例如有中斷），所以依時間重複呼叫；
+    幾乎立刻返回時（例如無線晶片還有事件待處理），這一段改用一般的等待，避免空轉。"""
+    import machine
+    deadline = time.ticks_add(time.ticks_ms(), int(seconds * 1000))
+    light = cfg.get('light_sleep', True)
+    while True:
+        left = time.ticks_diff(deadline, time.ticks_ms())
+        if left <= 0:
+            return
+        if light:
+            start = time.ticks_ms()
+            machine.lightsleep(min(left, 60000))
+            if time.ticks_diff(time.ticks_ms(), start) >= 5:
+                continue
+        time.sleep_ms(min(left, 1000))
 
 
 def open_socket(cfg):
@@ -180,7 +208,7 @@ def update(cfg, epd, connect=open_socket, wifi=True):
             download(cfg, epd, connect)
         finally:
             if wlan:
-                wifi_off(wlan)
+                wifi_off(wlan, cfg)
         print('image OK, refreshing')
         epd.refresh()
     finally:
@@ -296,7 +324,7 @@ def run():
     while True:
         # 等待時可以用 Ctrl-C 中斷，回到 REPL（不會重開機）
         print('next update in', wait, 's')
-        time.sleep(wait)
+        pause(cfg, wait)
         epd.refreshed = False   # 清掉上一輪的標記；這一輪可能在 Wi-Fi 階段就失敗
         try:
             update(cfg, epd)

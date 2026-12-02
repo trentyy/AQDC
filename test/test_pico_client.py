@@ -127,8 +127,19 @@ class WifiTest(unittest.TestCase):
                 self.assertRaises(C.Trouble) as ctx:
             C.wifi_on(CFG)
         wlan.active.assert_called_with(False)   # 失敗後要關閉 Wi-Fi
+        wlan.deinit.assert_called_once_with()   # 也要切斷無線晶片電源
         self.assertNotIn("secret", str(ctx.exception))
         return ctx.exception.code
+
+    def test_power_off_can_be_disabled_and_old_firmware_is_ok(self):
+        wlan = mock.Mock()
+        with mock.patch("builtins.print"):
+            C.wifi_off(wlan, {**CFG, "wifi_power_off": False})
+            wlan.deinit.assert_not_called()
+            wlan.deinit.side_effect = AttributeError("deinit")
+            C.wifi_off(wlan, CFG)   # 沒有 deinit() 也不能拋出例外
+        wlan.active.assert_called_with(False)
+
 
     def test_codes(self):
         self.assertEqual([self.error(st) for st in (-2, -3, 2, -1, 1, 0)],
@@ -213,7 +224,7 @@ class RunLoopTest(unittest.TestCase):
             last_refresh[0] = now[0]
             epd.refreshed = True
 
-        def sleep(seconds):
+        def sleep(cfg, seconds):
             if not results:
                 raise self.Stop
             now[0] += seconds
@@ -246,7 +257,7 @@ class RunLoopTest(unittest.TestCase):
                 mock.patch.object(C, "update", update), \
                 mock.patch.object(C, "show_screen", show), \
                 mock.patch.object(C, "auto_reset", reset), \
-                mock.patch.object(C.time, "sleep", sleep), \
+                mock.patch.object(C, "pause", sleep), \
                 mock.patch.object(C.time, "time", lambda: now[0]), \
                 mock.patch("builtins.print"):
             try:
@@ -278,6 +289,46 @@ class RunLoopTest(unittest.TestCase):
 
     def test_bad_config(self):
         self.assertEqual(self.run_loop([], config_error=ValueError("missing config: token")), ["config"])
+
+
+class PauseTest(unittest.TestCase):
+    """用假時鐘測 pause()：lightsleep 可能提早或立刻返回。"""
+
+    def pause(self, cfg, seconds, sleep_steps=()):
+        now, calls = [0], []
+        steps = list(sleep_steps)
+
+        def lightsleep(ms):
+            step = steps.pop(0) if steps else ms   # 實際睡了多久
+            calls.append(("light", ms))
+            now[0] += step
+
+        def sleep_ms(ms):
+            calls.append(("plain", ms))
+            now[0] += ms
+
+        fake_time = mock.Mock(ticks_ms=lambda: now[0], ticks_add=lambda a, b: a + b,
+                              ticks_diff=lambda a, b: a - b, sleep_ms=sleep_ms)
+        with mock.patch.dict(sys.modules, {"machine": mock.Mock(lightsleep=lightsleep)}), \
+                mock.patch.object(C, "time", fake_time):
+            C.pause(cfg, seconds)
+        self.assertEqual(now[0], seconds * 1000)   # 不多不少
+        return calls
+
+    def test_light_sleep(self):
+        self.assertEqual(self.pause(CFG, 150, []),
+                         [("light", 60000), ("light", 60000), ("light", 30000)])
+
+    def test_woken_early_continues(self):
+        self.assertEqual(self.pause(CFG, 10, [4000]), [("light", 10000), ("light", 6000)])
+
+    def test_returns_immediately_falls_back(self):
+        calls = self.pause(CFG, 3, [0, 0, 0, 0])
+        self.assertEqual(calls, [("light", 3000), ("plain", 1000), ("light", 2000), ("plain", 1000),
+                                 ("light", 1000), ("plain", 1000)])
+
+    def test_disabled(self):
+        self.assertEqual(self.pause({**CFG, "light_sleep": False}, 2), [("plain", 1000)] * 2)
 
 
 class ScheduleTest(unittest.TestCase):
