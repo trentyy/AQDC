@@ -339,6 +339,42 @@ class ScheduleTest(unittest.TestCase):
         self.assertGreaterEqual(min(C.RETRY), 180)
         self.assertGreaterEqual(C.MIN_WAIT, 180)
 
+    def test_seconds_of_day_is_taipei_time(self):
+        self.assertEqual(C.seconds_of_day(b"Wed, 02 Dec 2026 02:15:05 GMT"), 10 * 3600 + 15 * 60 + 5)
+        self.assertEqual(C.seconds_of_day(b"Wed, 02 Dec 2026 23:00:00 GMT"), 7 * 3600)   # 跨日
+        for bad in (b"", b"garbage", b"Wed, 02 Dec 2026 25:00:00 GMT", b"Wed, 02 Dec 2026 ab:00:00 GMT",
+                    b"Wed, 02 Dec 2026 \xff:00:00 GMT"):
+            self.assertIsNone(C.seconds_of_day(bad), bad)
+
+    def aligned(self, cfg, clock_secs, elapsed_ms=0):
+        fake = mock.Mock(ticks_ms=lambda: 5000 + elapsed_ms, ticks_diff=lambda a, b: a - b)
+        with mock.patch.object(C, "time", fake):
+            return C.aligned_wait(cfg, (clock_secs, 5000))
+
+    def test_aligned_wait(self):
+        def at(h, m, s=0):
+            return h * 3600 + m * 60 + s
+
+        # 間隔 30 分鐘：在 :00 與 :30 下載；刷新花的時間也要算進去
+        self.assertEqual(self.aligned({}, at(10, 0, 5), 40000), 30 * 60 - 45)
+        self.assertEqual(self.aligned({}, at(10, 17)), 13 * 60)
+        # 離下一個時間點不到 3 分鐘（面板最短間隔）就等再下一個
+        self.assertEqual(self.aligned({}, at(10, 28)), 32 * 60)
+        self.assertEqual(self.aligned({"interval_minutes": 15}, at(10, 1)), 14 * 60)
+        self.assertEqual(self.aligned({"interval_minutes": 120}, at(23, 0)), 3600)   # 偶數整點
+        # 不對齊的情況：固定間隔
+        self.assertEqual(self.aligned({"interval_minutes": 7}, at(10, 1)), 420)
+        self.assertEqual(self.aligned({"align": False}, at(10, 17)), 1800)
+        self.assertEqual(C.aligned_wait({}, None), 1800)
+
+    def test_download_returns_server_clock(self):
+        data = response().replace(b"Server: x\r\n", b"Server: x\r\nDate: Wed, 02 Dec 2026 02:15:05 GMT\r\n")
+        with mock.patch.object(C.time, "ticks_ms", lambda: 123, create=True), mock.patch("builtins.print"):
+            clock = C.update(CFG, FakeEPD(), connect=lambda cfg: FakeSocket(data), wifi=False)
+        self.assertEqual(clock, (10 * 3600 + 15 * 60 + 5, 123))
+        with mock.patch("builtins.print"):   # 沒有 Date 標頭
+            self.assertIsNone(C.update(CFG, FakeEPD(), connect=lambda cfg: FakeSocket(response()), wifi=False))
+
 
 class ConfigTest(unittest.TestCase):
     def load(self, cfg):

@@ -5,6 +5,7 @@
 - 只綁設定的區網位址，不接受 0.0.0.0；來源必須在 allowed_network 內，
   並帶 `Authorization: Bearer <token>`。
 - 回傳 134400 bytes（600x448，每像素 4 bit）與 X-SHA256，Pico 核對後才刷新。
+- 每 render_minutes 分鐘在對齊時間點的前 2 分鐘畫圖（Pico 在 :00、:30 等時間點下載）；回應帶 Date 標頭讓 Pico 對時。
 - 查資料或畫圖失敗時沿用上一張；超過 max_age_minutes 就回 503，讓 Pico 保留原畫面。
 - HTTP 沒有加密，只能在家裡的區網使用，不要在路由器上轉發這個埠。
 """
@@ -26,6 +27,7 @@ PATH = "/epaper.bin"
 MIN_TOKEN_LENGTH = 32
 BIND_RETRY_SECONDS = 30
 FAIL_RETRY_SECONDS = 60
+RENDER_LEAD_SECONDS = 120   # 在對齊的時間點（例如 :00、:10）前 2 分鐘畫好，Pico 對齊下載時拿到剛畫好的圖
 
 
 def check_config(cfg):
@@ -118,10 +120,22 @@ def render_once(cfg, store):
     return False
 
 
+def next_render_delay(minutes, now):
+    """距離下一次畫圖的秒數。now 是本地時間的 epoch 秒；在每 minutes 分鐘的時間點前 RENDER_LEAD_SECONDS 秒畫
+    （10 分鐘 → :08、:18 … :58）。不到 60 秒就跳到再下一次；minutes 不能整除一天時改用固定間隔。"""
+    period = minutes * 60
+    if 86400 % period:
+        return period
+    delay = period - (now + RENDER_LEAD_SECONDS) % period
+    return delay + period if delay < 60 else delay
+
+
 def render_loop(cfg, store):
     while True:
         ok = render_once(cfg, store)
-        time.sleep(cfg["render_minutes"] * 60 if ok else FAIL_RETRY_SECONDS)
+        now = time.time()
+        local = now + time.localtime(now).tm_gmtoff
+        time.sleep(next_render_delay(cfg["render_minutes"], local) if ok else FAIL_RETRY_SECONDS)
 
 
 def main():

@@ -128,6 +128,17 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.range_texts({"forecast": {"temp": None, "hum": None}})[2:], ["預報 —", "—"])
 
 
+class RenderScheduleTest(unittest.TestCase):
+    def test_renders_two_minutes_before_aligned_times(self):
+        def at(h, m, s=0):
+            return 20 * 86400 + h * 3600 + m * 60 + s
+
+        self.assertEqual(S.next_render_delay(10, at(9, 58, 5)), 600 - 5)    # :58:05 → :08
+        self.assertEqual(S.next_render_delay(10, at(10, 0, 31)), 7 * 60 + 29)   # 剛啟動 → :08
+        self.assertEqual(S.next_render_delay(10, at(10, 7, 30)), 30 + 600)   # 不到 60 秒就跳過
+        self.assertEqual(S.next_render_delay(7, at(10, 0)), 420)             # 不能整除一天：固定間隔
+
+
 class ForecastRangeTest(unittest.TestCase):
     def rows(self, day, hour_temps):
         return [(datetime(2026, 12, day, h), None, {"Temperature": str(t)}) for h, t in hour_temps]
@@ -441,6 +452,7 @@ class ServerTest(unittest.TestCase):
         status, body, headers = self.get()
         self.assertEqual((status, len(body)), (200, 134400))
         self.assertEqual(headers["X-SHA256"], hashlib.sha256(body).hexdigest())
+        self.assertTrue(headers["Date"].endswith(" GMT"))   # Pico 用它對時
 
     def test_requires_token(self):
         self.store.set(b"secret")

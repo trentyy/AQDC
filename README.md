@@ -316,7 +316,7 @@ MicroPython 的 `SPI(1)` 預設把 GP8 當 MISO，必須先建立 SPI，再把 G
 | `pico_epaper/agenda.py` | 讀取今天的行事曆（iCal）與待辦（Google Tasks、待辦檔） |
 | `pico_epaper/gtasks.py`、`gtasks_auth.py`、`setup-google-tasks.ps1` | 讀取 Google Tasks（唯讀）、取得授權、從 Windows 執行授權的腳本 |
 | `pico_epaper/render.py` | 用 Pillow 畫圖；預覽：`.venv/bin/python -m pico_epaper.render out.png [--data 資料.json]` |
-| `pico_epaper/server.py` | 每 10 分鐘畫一張，提供 `GET /epaper.bin` |
+| `pico_epaper/server.py` | 每 10 分鐘畫一張（:08、:18 … :58，比 Pico 下載早 2 分鐘），提供 `GET /epaper.bin` |
 | `pico_epaper/show-today.ps1`、`epd5in65f_stream.py` | 從 Windows 經 USB 手動更新：由主機畫圖，再傳到 Pico（不寫入 Pico 的 flash）；可用 `-FontFile` 等參數換字型 |
 
 ### 安裝
@@ -334,7 +334,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 
 | 檔案 | 用途 |
 |---|---|
-| `pico_epaper/pico/main.py`、`epaper_client.py` | 開機自動執行；每 30 分鐘下載、核對 SHA-256、刷新 |
+| `pico_epaper/pico/main.py`、`epaper_client.py` | 開機自動執行；每 30 分鐘（每小時的 0 分與 30 分）下載、核對 SHA-256、刷新 |
 | `pico_epaper/pico/epd5in65f.py` | 面板驅動（USB 更新也用這一份） |
 | `pico_epaper/install-pico.ps1`、`pico-serial.ps1` | 經 USB 備份並安裝；先核對再替換 |
 | `pico_epaper/waiting_image.py` | 把黑白線稿修復成開機圖，並產生問題畫面 |
@@ -357,6 +357,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 - **省電**：下載後用 `deinit()` 切斷無線晶片電源；等待時用 `machine.lightsleep`。如果 USB 連著電腦，新版 MicroPython 會保持 USB 連線。
   在 `epaper_config.json` 加 `"wifi_power_off": false` 或 `"light_sleep": false`，可以個別關閉這兩項。
   如果改版後 Wi-Fi 常常連不上，先關閉 `wifi_power_off`。
+- **更新時間**：成功後對齊時間點下載：間隔 30 分鐘是每小時的 0 分與 30 分，15 分鐘是 0、15、30、45 分，120 分鐘是偶數整點。
+  Pico 沒有網路校時，時間取自樹莓派回應的 `Date` 標頭（台北時間）；間隔不能整除一天時，改用固定間隔。
+  失敗後的重試（3、5、10 分鐘）不對齊；離下一個時間點不到 3 分鐘時，等再下一個。加 `"align": false` 可以關閉對齊。
 - 測試：`.venv/bin/python -m unittest discover -s test -p "test_pico_client.py"`
 
 ### 行事曆與待辦

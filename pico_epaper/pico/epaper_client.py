@@ -3,7 +3,8 @@
 # 設定檔 /epaper_config.json（含 Wi-Fi 密碼與下載金鑰，不進版控，不要印出來）：
 #   ssid, password, host, port, token, interval_minutes（預設 30）, country（預設 TW）,
 #   wifi_power_off（預設 true：用完 Wi-Fi 就切斷無線晶片電源）,
-#   light_sleep（預設 true：等待時用 lightsleep 省電）
+#   light_sleep（預設 true：等待時用 lightsleep 省電）,
+#   align（預設 true：成功後對齊整點，例如間隔 30 分鐘就在 0 分與 30 分下載；時間取自主機回應的 Date 標頭）
 #
 # 畫面：開機先顯示 /screens.bin 裡的開機圖，資料下載並核對完成後換成正常頁面。
 # 失敗時顯示同一張圖，但上方文字換成目前的問題：開機後還沒成功過 → 第一次失敗就顯示；
@@ -32,6 +33,7 @@ SOCKET_TIMEOUT = 15      # 秒（每次讀寫）
 DOWNLOAD_TIMEOUT = 60    # 秒（整個下載）
 ERROR_AFTER = 3          # 曾經成功過時，連續失敗幾次才顯示問題
 REDRAW = 24 * 3600       # 問題畫面沒有改變時的重新整理間隔（秒）
+TZ_OFFSET = 8 * 3600     # 台北時間（沒有日光節約時間）
 
 # 問題代碼；順序就是 screens.bin 內的順序，文字在 waiting_image.py 的 MESSAGES
 CODES = ('wifi_not_found', 'wifi_password', 'wifi_no_ip', 'wifi_failed', 'wifi_chip',
@@ -167,11 +169,23 @@ def read_headers(s):
     digest = headers.get(b'x-sha256', b'').lower()
     if len(digest) != 64:
         raise ValueError('missing X-SHA256')
-    return digest
+    return digest, seconds_of_day(headers.get(b'date', b''))
+
+
+def seconds_of_day(date):
+    """HTTP Date 標頭（例如 b'Wed, 02 Dec 2026 02:15:05 GMT'）→ 台北時間當天第幾秒；格式不對回傳 None。"""
+    try:
+        h, m, s = (int(x) for x in date.decode().split()[4].split(':'))
+    except Exception:   # 缺欄位、非數字、非 ASCII
+        return None
+    if not (0 <= h < 24 and 0 <= m < 60 and 0 <= s < 61):
+        return None
+    return (h * 3600 + m * 60 + s + TZ_OFFSET) % 86400
 
 
 def download(cfg, epd, connect=open_socket):
-    """邊下載邊傳到面板；大小與 SHA-256 都正確才返回，否則拋出例外（還沒刷新）。"""
+    """邊下載邊傳到面板；大小與 SHA-256 都正確才返回，否則拋出例外（還沒刷新）。
+    回傳 (主機的台北時間當天第幾秒, 收到時的 ticks_ms)；主機沒給時間則為 None。"""
     try:
         s = connect(cfg)
     except OSError as e:
@@ -179,7 +193,9 @@ def download(cfg, epd, connect=open_socket):
     try:
         s.write(('GET /epaper.bin HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n'
                  % (cfg['host'], cfg['token'])).encode())
-        digest = read_headers(s)
+        digest, clock = read_headers(s)
+        if clock is not None:
+            clock = (clock, time.ticks_ms())
         epd.begin()
         h = hashlib.sha256()
         buf = memoryview(bytearray(CHUNK))
@@ -198,14 +214,15 @@ def download(cfg, epd, connect=open_socket):
             raise ValueError('SHA-256 mismatch')
     finally:
         s.close()
+    return clock
 
 
 def update(cfg, epd, connect=open_socket, wifi=True):
-    """下載一次並刷新；面板最後一定進入 sleep，Wi-Fi 在刷新前就關閉。"""
+    """下載一次並刷新；面板最後一定進入 sleep，Wi-Fi 在刷新前就關閉。回傳 download() 的主機時間。"""
     try:
         wlan = wifi_on(cfg) if wifi else None
         try:
-            download(cfg, epd, connect)
+            clock = download(cfg, epd, connect)
         finally:
             if wlan:
                 wifi_off(wlan, cfg)
@@ -213,6 +230,7 @@ def update(cfg, epd, connect=open_socket, wifi=True):
         epd.refresh()
     finally:
         epd.sleep()
+    return clock
 
 
 def show_screen(epd, code, path=SCREENS):
@@ -287,6 +305,20 @@ def next_wait(cfg, fails):
     return max(MIN_WAIT, int(cfg.get('interval_minutes', 30) * 60))
 
 
+def aligned_wait(cfg, clock):
+    """成功後等到下一個對齊的時間點：間隔 30 分鐘就在每小時的 0 分與 30 分下載（15 分鐘是 0、15、30、45 分）。
+    間隔不能整除一天、align 為 false，或主機沒有給時間時，改用固定間隔；至少等 MIN_WAIT。"""
+    interval = next_wait(cfg, 0)
+    if clock is None or not cfg.get('align', True) or 86400 % interval:
+        return interval
+    secs, at = clock
+    now = secs + time.ticks_diff(time.ticks_ms(), at) // 1000
+    wait = interval - now % interval
+    while wait < MIN_WAIT:
+        wait += interval
+    return wait
+
+
 def quiet_boot():
     """這次是不是程式自動重開機；讀完就清除標記。"""
     try:
@@ -326,8 +358,9 @@ def run():
         print('next update in', wait, 's')
         pause(cfg, wait)
         epd.refreshed = False   # 清掉上一輪的標記；這一輪可能在 Wi-Fi 階段就失敗
+        clock = None
         try:
-            update(cfg, epd)
+            clock = update(cfg, epd)
             fails = 0
             ever_ok = True
             shown = None
@@ -343,4 +376,4 @@ def run():
                     shown_at = time.time()
             if need_reset(fails, code):
                 auto_reset()
-        wait = next_wait(cfg, fails)
+        wait = next_wait(cfg, fails) if fails else aligned_wait(cfg, clock)
