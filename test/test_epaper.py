@@ -23,6 +23,7 @@ from pico_epaper import gtasks as G  # noqa: E402
 from pico_epaper import gtasks_auth as GA  # noqa: E402
 from pico_epaper import render as R  # noqa: E402
 from pico_epaper import server as S  # noqa: E402
+from pico_epaper import today as T  # noqa: E402
 from pico_epaper import waiting_image as WI  # noqa: E402
 
 TOKEN = "t" * 40
@@ -109,6 +110,41 @@ class RenderTest(unittest.TestCase):
         for outside in (v(50), None):
             self.assertEqual(self.air_texts({"co2": v(1200), "pm25_out": outside})[0], ("CO2 1200 偏高", R.RED))
         self.assertEqual(self.air_texts({"pm25_out": v(16)}, False), [("PM2.5 16 µg/m³（17:00）", R.BLACK)])
+
+    def range_texts(self, outdoor):
+        outdoor = {"label": "室外", "time": "09:50", "temp": 21.4, "hum": 70.0,
+                   "tmin": 17.1, "tmax": 21.4, "hmin": 65.0, "hmax": 90.0, **outdoor}
+        data = sample()
+        data["panels"] = [data["panels"][0], outdoor]
+        r = R.Renderer(data)
+        with mock.patch.object(r, "text") as text, mock.patch.object(r, "air"):
+            r.current()
+        return [c.args[0] for c in text.call_args_list if c.args[1] == 15]
+
+    def test_temperature_ranges(self):
+        # 室內是今天的實測範圍；室外是今天的預報範圍（JSON 會把 tuple 變成 list）
+        self.assertEqual(self.range_texts({"forecast": [18.0, 27.0]}),
+                         ["22.2~23.6", "62~76", "預報 18~27", "65~90"])
+        self.assertEqual(self.range_texts({"forecast": None})[2], "預報 —")
+
+
+class ForecastRangeTest(unittest.TestCase):
+    def rows(self, day, hour_temps):
+        return [(datetime(2026, 12, day, h), None, {"Temperature": str(t)}) for h, t in hour_temps]
+
+    def test_keeps_past_hours_and_resets_next_day(self):
+        cache = {"date": None, "temps": {}}
+        today0 = datetime(2026, 12, 2)
+        # 05:00 發布：06~23 時，加上明天的資料（不算）
+        early = self.rows(2, [(6, 18), (13, 27), (23, 20)]) + self.rows(3, [(0, 15)])
+        self.assertEqual(T.forecast_range(early, today0, cache), (18.0, 27.0))
+        # 17:00 發布只從 18 時開始；白天的最高溫要保留，同一小時以新預報為準
+        late = self.rows(2, [(18, 22), (23, 19)]) + [(datetime(2026, 12, 2, 21), None, {"Temperature": "-"})]
+        self.assertEqual(T.forecast_range(late, today0, cache), (18.0, 27.0))
+        self.assertEqual(cache["temps"][23], 19.0)
+        # 隔天重新累積
+        self.assertEqual(T.forecast_range(self.rows(3, [(1, 14)]), datetime(2026, 12, 3), cache), (14.0, 14.0))
+        self.assertIsNone(T.forecast_range([], datetime(2026, 12, 4), cache))
 
 
 ICS = """BEGIN:VCALENDAR

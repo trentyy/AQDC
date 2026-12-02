@@ -175,7 +175,11 @@ class Renderer:
             self.text(p["time"], 16, BLACK, x + 24, 81, max_w=60)
             self.text(f"{p['temp']:.1f}°C", 34, RED, x + 200, 56, "r", 120, True)
             self.text(f"{p['hum']:.0f}%", 34, BLUE, x + 290, 56, "r", 84, True)
-            self.text(f"{p['tmin']:.1f}~{p['tmax']:.1f}", 15, BLACK, x + 200, 82, "r", 110)
+            if "forecast" in p:   # 室外：今天預報的最低～最高溫（氣象署預報是整數）
+                rng = p["forecast"]
+                self.text(f"預報 {rng[0]:.0f}~{rng[1]:.0f}" if rng else "預報 —", 15, BLACK, x + 200, 82, "r", 110)
+            else:                 # 室內：今天實測的最低～最高溫
+                self.text(f"{p['tmin']:.1f}~{p['tmax']:.1f}", 15, BLACK, x + 200, 82, "r", 110)
             self.text(f"{p['hmin']:.0f}~{p['hmax']:.0f}", 15, BLACK, x + 290, 82, "r", 80)
         self.box(299, 40, 1, 66, BLACK)
         self.box(0, 109, W, 1, BLACK)
