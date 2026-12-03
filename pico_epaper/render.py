@@ -42,8 +42,8 @@ def pack(img):
 
 
 def temp_axis(values):
-    """溫度刻度的 (下限, 間隔)。"""
-    for step in (5, 10, 20):
+    """溫度刻度的 (下限, 間隔)：選裝得下所有溫度的最小間隔，讓曲線盡量撐滿圖表。"""
+    for step in (2, 3, 4, 5, 6, 8, 10, 15, 20):
         lo = math.floor(min(values) / step) * step
         if lo + INTERVALS * step >= max(values):
             return lo, step

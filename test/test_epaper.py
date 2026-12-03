@@ -71,9 +71,14 @@ class RenderTest(unittest.TestCase):
             R.pack(img)
 
     def test_axes(self):
-        self.assertEqual(R.temp_axis([13.8, 27]), (10, 5))
-        self.assertEqual(R.temp_axis([-3, 2]), (-5, 5))
-        self.assertEqual(R.temp_axis([3, 24]), (0, 10))
+        self.assertEqual(R.temp_axis([17, 29]), (16, 4))     # 不會變成 15~35
+        self.assertEqual(R.temp_axis([13.8, 27]), (12, 4))
+        self.assertEqual(R.temp_axis([20, 26]), (20, 2))
+        self.assertEqual(R.temp_axis([-3, 2]), (-4, 2))
+        self.assertEqual(R.temp_axis([3, 24]), (0, 6))
+        self.assertEqual(R.temp_axis([-20, 50]), (-20, 20))
+        with self.assertRaises(ValueError):
+            R.temp_axis([-30, 60])
         self.assertEqual(R.hum_axis([61, 99]), (60, 10))
         self.assertEqual(R.hum_axis([59, 99]), (20, 20))
         self.assertEqual(R.hum_axis([5, 100]), (0, 25))
