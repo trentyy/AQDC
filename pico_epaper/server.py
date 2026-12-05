@@ -6,6 +6,8 @@
   並帶 `Authorization: Bearer <token>`。
 - 回傳 134400 bytes（600x448，每像素 4 bit）與 X-SHA256，Pico 核對後才刷新。
 - 每 render_minutes 分鐘在對齊時間點的前 2 分鐘畫圖（Pico 在 :00、:30 等時間點下載）；回應帶 Date 標頭讓 Pico 對時。
+- 設定 update_hours（例如 [0, 3, 6, 7, 8, 9, 12, 15, 18, 21]）時，回應帶 X-Next-Update（秒），
+  Pico 依此在下一個整點下載；沒設定則由 Pico 依自己的間隔（預設 30 分鐘）。
 - 查資料或畫圖失敗時沿用上一張；超過 max_age_minutes 就回 503，讓 Pico 保留原畫面。
 - HTTP 沒有加密，只能在家裡的區網使用，不要在路由器上轉發這個埠。
 """
@@ -28,6 +30,7 @@ MIN_TOKEN_LENGTH = 32
 BIND_RETRY_SECONDS = 30
 FAIL_RETRY_SECONDS = 60
 RENDER_LEAD_SECONDS = 120   # 在對齊的時間點（例如 :00、:10）前 2 分鐘畫好，Pico 對齊下載時拿到剛畫好的圖
+NEXT_MIN_SECONDS = 180      # 面板兩次刷新至少間隔 180 秒；下一個整點更近就改用再下一個
 
 
 def check_config(cfg):
@@ -42,7 +45,20 @@ def check_config(cfg):
     if len(cfg["token"]) < MIN_TOKEN_LENGTH or not cfg["token"].isascii():
         raise ValueError(f"token 至少要 {MIN_TOKEN_LENGTH} 個 ASCII 字元")
     cfg["allowed_network"] = network
+    hours = cfg.get("update_hours")
+    if hours is not None:
+        if (not isinstance(hours, list) or not hours or len(set(hours)) != len(hours)
+                or not all(type(h) is int and 0 <= h <= 23 for h in hours)):
+            raise ValueError("update_hours 必須是不重複的整點（0～23）清單")
+        cfg["update_hours"] = sorted(hours)
     return cfg
+
+
+def next_update_seconds(hours, now):
+    """距離下一個要更新的整點幾秒。now 是本地時間的 epoch 秒；不到 NEXT_MIN_SECONDS 就用再下一個。"""
+    sod = int(now) % 86400
+    delays = [(h * 3600 - sod) % 86400 for h in hours]
+    return min(d if d >= NEXT_MIN_SECONDS else d + 86400 for d in delays)
 
 
 class ImageStore:
@@ -96,7 +112,12 @@ def make_handler(cfg, store):
             if item is None:
                 return self.reply(503)
             body, digest = item
-            self.reply(200, body, (("Content-Type", "application/octet-stream"), ("X-SHA256", digest)))
+            headers = [("Content-Type", "application/octet-stream"), ("X-SHA256", digest)]
+            if cfg.get("update_hours"):
+                now = time.time()
+                local = now + time.localtime(now).tm_gmtoff
+                headers.append(("X-Next-Update", str(next_update_seconds(cfg["update_hours"], local))))
+            self.reply(200, body, headers)
 
         def log_message(self, fmt, *args):
             # 只記來源、方法與結果；不記標頭，token 不會進 log

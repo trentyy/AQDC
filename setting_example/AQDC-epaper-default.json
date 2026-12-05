@@ -5,6 +5,7 @@
     "token": "REPLACE_ME",
     "render_minutes": 10,
     "max_age_minutes": 90,
+    "update_hours": [0, 3, 6, 7, 8, 9, 12, 15, 18, 21],
     "calendar_urls": [],
     "todo_file": "setting/epaper-todo.txt",
     "google_tasks_file": "setting/google-tasks.json",

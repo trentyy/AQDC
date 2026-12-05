@@ -4,7 +4,8 @@
 #   ssid, password, host, port, token, interval_minutes（預設 30）, country（預設 TW）,
 #   wifi_power_off（預設 true：用完 Wi-Fi 就切斷無線晶片電源）,
 #   light_sleep（預設 true：等待時用 lightsleep 省電）,
-#   align（預設 true：成功後對齊整點，例如間隔 30 分鐘就在 0 分與 30 分下載；時間取自主機回應的 Date 標頭）
+#   align（預設 true：成功後對齊整點，例如間隔 30 分鐘就在 0 分與 30 分下載；時間取自主機回應的 Date 標頭。
+#          主機回應帶 X-Next-Update 時改用主機指定的時間，例如依時段調整更新頻率；false 則一律用固定間隔）
 #
 # 畫面：開機先顯示 /screens.bin 裡的開機圖，資料下載並核對完成後換成正常頁面。
 # 失敗時顯示同一張圖，但上方文字換成目前的問題：開機後還沒成功過 → 第一次失敗就顯示；
@@ -146,7 +147,7 @@ def open_socket(cfg):
 
 
 def read_headers(s):
-    """檢查狀態與大小，回傳伺服器提供的 SHA-256。"""
+    """檢查狀態與大小，回傳 (SHA-256, 主機的台北時間當天第幾秒, 主機指定幾秒後再下載)；後兩項沒給時是 None。"""
     status = s.readline(256).split(None, 2)
     if len(status) < 2:
         raise Trouble('server_error', 'no HTTP status')
@@ -169,7 +170,16 @@ def read_headers(s):
     digest = headers.get(b'x-sha256', b'').lower()
     if len(digest) != 64:
         raise ValueError('missing X-SHA256')
-    return digest, seconds_of_day(headers.get(b'date', b''))
+    return digest, seconds_of_day(headers.get(b'date', b'')), next_seconds(headers.get(b'x-next-update', b''))
+
+
+def next_seconds(value):
+    """X-Next-Update 標頭 → 秒數（1 秒～2 天）；格式不對回傳 None。"""
+    try:
+        n = int(value.decode())   # MicroPython 的 int() 不收 bytes
+    except Exception:
+        return None
+    return n if 0 < n <= 2 * 86400 else None
 
 
 def seconds_of_day(date):
@@ -185,7 +195,7 @@ def seconds_of_day(date):
 
 def download(cfg, epd, connect=open_socket):
     """邊下載邊傳到面板；大小與 SHA-256 都正確才返回，否則拋出例外（還沒刷新）。
-    回傳 (主機的台北時間當天第幾秒, 收到時的 ticks_ms)；主機沒給時間則為 None。"""
+    回傳 (主機的台北時間當天第幾秒, 收到時的 ticks_ms, 主機指定幾秒後再下載)；主機時間與指定時間都沒給則為 None。"""
     try:
         s = connect(cfg)
     except OSError as e:
@@ -193,9 +203,8 @@ def download(cfg, epd, connect=open_socket):
     try:
         s.write(('GET /epaper.bin HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n'
                  % (cfg['host'], cfg['token'])).encode())
-        digest, clock = read_headers(s)
-        if clock is not None:
-            clock = (clock, time.ticks_ms())
+        digest, secs, nxt = read_headers(s)
+        clock = None if secs is None and nxt is None else (secs, time.ticks_ms(), nxt)
         epd.begin()
         h = hashlib.sha256()
         buf = memoryview(bytearray(CHUNK))
@@ -306,13 +315,19 @@ def next_wait(cfg, fails):
 
 
 def aligned_wait(cfg, clock):
-    """成功後等到下一個對齊的時間點：間隔 30 分鐘就在每小時的 0 分與 30 分下載（15 分鐘是 0、15、30、45 分）。
+    """成功後等到下一個時間點。主機有指定（X-Next-Update）就照主機，扣掉下載與刷新花的時間；
+    否則對齊間隔：30 分鐘就在每小時的 0 分與 30 分下載（15 分鐘是 0、15、30、45 分）。
     間隔不能整除一天、align 為 false，或主機沒有給時間時，改用固定間隔；至少等 MIN_WAIT。"""
     interval = next_wait(cfg, 0)
-    if clock is None or not cfg.get('align', True) or 86400 % interval:
+    if clock is None or not cfg.get('align', True):
         return interval
-    secs, at = clock
-    now = secs + time.ticks_diff(time.ticks_ms(), at) // 1000
+    secs, at, nxt = clock
+    elapsed = time.ticks_diff(time.ticks_ms(), at) // 1000
+    if nxt is not None:
+        return max(MIN_WAIT, nxt - elapsed)
+    if secs is None or 86400 % interval:
+        return interval
+    now = secs + elapsed
     wait = interval - now % interval
     while wait < MIN_WAIT:
         wait += interval

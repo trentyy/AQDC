@@ -417,9 +417,24 @@ class ScreensTest(unittest.TestCase):
 class ConfigTest(unittest.TestCase):
     def test_rejects_unsafe_config(self):
         for bad in ({"host": "0.0.0.0"}, {"host": "::"}, {"allowed_network": "8.8.8.0/24"},
-                    {"token": "REPLACE_ME"}, {"token": ""}):
+                    {"token": "REPLACE_ME"}, {"token": ""}, {"update_hours": []}, {"update_hours": [24]},
+                    {"update_hours": [6, 6]}, {"update_hours": "6"}, {"update_hours": [6.5]}, {"update_hours": [True]}):
             with self.subTest(bad), self.assertRaises(ValueError):
                 S.check_config({**CONFIG, **bad})
+        self.assertEqual(S.check_config({**CONFIG, "update_hours": [21, 0, 6]})["update_hours"], [0, 6, 21])
+
+    def test_next_update_seconds(self):
+        hours = [0, 3, 6, 7, 8, 9, 12, 15, 18, 21]
+
+        def at(h, m, s=0):
+            return 1_800_000_000 - 1_800_000_000 % 86400 + h * 3600 + m * 60 + s
+
+        self.assertEqual(S.next_update_seconds(hours, at(6, 0, 8)), 3600 - 8)      # 06:00 下載 → 07:00
+        self.assertEqual(S.next_update_seconds(hours, at(9, 0, 5)), 3 * 3600 - 5)  # 09:00 → 12:00
+        self.assertEqual(S.next_update_seconds(hours, at(21, 0, 3)), 3 * 3600 - 3) # 跨日到 00:00
+        self.assertEqual(S.next_update_seconds(hours, at(4, 10)), 110 * 60)        # 重開機後 → 06:00
+        self.assertEqual(S.next_update_seconds(hours, at(6, 58)), 3600 + 120)      # 不到 3 分鐘 → 07:00
+        self.assertEqual(S.next_update_seconds([8], at(8, 0, 10)), 86400 - 10)     # 一天只更新一次
 
 
 class ServerTest(unittest.TestCase):
@@ -451,6 +466,10 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, len(body)), (200, 134400))
         self.assertEqual(headers["X-SHA256"], hashlib.sha256(body).hexdigest())
         self.assertTrue(headers["Date"].endswith(" GMT"))   # Pico 用它對時
+        self.assertIsNone(headers["X-Next-Update"])          # 沒設定 update_hours 就不給
+        self.cfg["update_hours"] = [0, 3, 6, 7, 8, 9, 12, 15, 18, 21]
+        next_update = int(self.get()[2]["X-Next-Update"])
+        self.assertTrue(S.NEXT_MIN_SECONDS <= next_update <= 6 * 3600, next_update)
 
     def test_requires_token(self):
         self.store.set(b"secret")

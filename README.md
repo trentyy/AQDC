@@ -334,7 +334,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 
 | 檔案 | 用途 |
 |---|---|
-| `pico_epaper/pico/main.py`、`epaper_client.py` | 開機自動執行；每 30 分鐘（每小時的 0 分與 30 分）下載、核對 SHA-256、刷新 |
+| `pico_epaper/pico/main.py`、`epaper_client.py` | 開機自動執行；在樹莓派指定的整點（`update_hours`），或每 30 分鐘（0 分與 30 分）下載、核對 SHA-256、刷新 |
 | `pico_epaper/pico/epd5in65f.py` | 面板驅動（USB 更新也用這一份） |
 | `pico_epaper/install-pico.ps1`、`pico-serial.ps1` | 經 USB 備份並安裝；先核對再替換 |
 | `pico_epaper/waiting_image.py` | 把黑白線稿修復成開機圖，並產生問題畫面 |
@@ -360,6 +360,10 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 - **更新時間**：成功後對齊時間點下載：間隔 30 分鐘是每小時的 0 分與 30 分，15 分鐘是 0、15、30、45 分，120 分鐘是偶數整點。
   Pico 沒有網路校時，時間取自樹莓派回應的 `Date` 標頭（台北時間）；間隔不能整除一天時，改用固定間隔。
   失敗後的重試（3、5、10 分鐘）不對齊；離下一個時間點不到 3 分鐘時，等再下一個。加 `"align": false` 可以關閉對齊。
+- **依時段更新**：在樹莓派的 `setting/AQDC-epaper.json` 設 `"update_hours"`（台北時間的整點清單），
+  例如 `[0, 3, 6, 7, 8, 9, 12, 15, 18, 21]` 是 06～09 點每小時、其他時間每 3 小時，一天刷新 10 次（每 30 分鐘是 48 次）。
+  樹莓派在回應帶 `X-Next-Update`（秒），Pico 照著在下一個整點下載，所以改時段只要改樹莓派的設定並重啟 `AQDC_epaper`，不用重裝 Pico。
+  沒有這個設定，或 Pico 是舊版程式，就維持上面的固定間隔。
 - 測試：`.venv/bin/python -m unittest discover -s test -p "test_pico_client.py"`
 
 ### 行事曆與待辦

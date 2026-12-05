@@ -349,7 +349,7 @@ class ScheduleTest(unittest.TestCase):
     def aligned(self, cfg, clock_secs, elapsed_ms=0):
         fake = mock.Mock(ticks_ms=lambda: 5000 + elapsed_ms, ticks_diff=lambda a, b: a - b)
         with mock.patch.object(C, "time", fake):
-            return C.aligned_wait(cfg, (clock_secs, 5000))
+            return C.aligned_wait(cfg, (clock_secs, 5000, None))
 
     def test_aligned_wait(self):
         def at(h, m, s=0):
@@ -367,13 +367,30 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(self.aligned({"align": False}, at(10, 17)), 1800)
         self.assertEqual(C.aligned_wait({}, None), 1800)
 
+    def test_server_chooses_next_update(self):
+        fake = mock.Mock(ticks_ms=lambda: 5000 + 40000, ticks_diff=lambda a, b: a - b)
+        with mock.patch.object(C, "time", fake):
+            # 主機說 1 小時後；下載和刷新花了 40 秒
+            self.assertEqual(C.aligned_wait({}, (6 * 3600 + 8, 5000, 3600 - 8)), 3600 - 48)
+            self.assertEqual(C.aligned_wait({}, (None, 5000, 3 * 3600)), 3 * 3600 - 40)   # 沒有 Date 也可以
+            self.assertEqual(C.aligned_wait({}, (None, 5000, 200)), C.MIN_WAIT)           # 不短於面板限制
+            self.assertEqual(C.aligned_wait({"align": False}, (None, 5000, 3 * 3600)), 1800)
+            self.assertEqual(C.aligned_wait({}, (None, 5000, None)), 1800)
+        for value, expected in ((b"3592", 3592), (b"86579", 86579), (b"0", None), (b"-5", None),
+                                (b"172801", None), (b"", None), (b"abc", None), (b"\xff", None)):
+            self.assertEqual(C.next_seconds(value), expected, value)
+
     def test_download_returns_server_clock(self):
         data = response().replace(b"Server: x\r\n", b"Server: x\r\nDate: Wed, 02 Dec 2026 02:15:05 GMT\r\n")
         with mock.patch.object(C.time, "ticks_ms", lambda: 123, create=True), mock.patch("builtins.print"):
             clock = C.update(CFG, FakeEPD(), connect=lambda cfg: FakeSocket(data), wifi=False)
-        self.assertEqual(clock, (10 * 3600 + 15 * 60 + 5, 123))
+        self.assertEqual(clock, (10 * 3600 + 15 * 60 + 5, 123, None))
         with mock.patch("builtins.print"):   # 沒有 Date 標頭
             self.assertIsNone(C.update(CFG, FakeEPD(), connect=lambda cfg: FakeSocket(response()), wifi=False))
+        data = response().replace(b"Server: x\r\n", b"Server: x\r\nX-Next-Update: 3592\r\n")
+        with mock.patch.object(C.time, "ticks_ms", lambda: 123, create=True), mock.patch("builtins.print"):
+            clock = C.update(CFG, FakeEPD(), connect=lambda cfg: FakeSocket(data), wifi=False)
+        self.assertEqual(clock, (None, 123, 3592))
 
 
 class ConfigTest(unittest.TestCase):
