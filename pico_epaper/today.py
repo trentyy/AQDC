@@ -18,6 +18,7 @@ FORECAST_1W = "F-D0047-055"   # 新竹市各區未來 1 週（每 12 小時）
 TOWN = "東區"                 # 國三S103K 所在的區
 DAYS = 5                      # 昨天、今天、未來 3 天
 INDOOR_MAX_MINUTES = 15       # 室內 CO₂ / PM2.5 超過這個時間沒更新就不顯示
+INDOOR_TEMP_MAX_MINUTES = 60  # 室內溫溼度超過這個時間沒更新就不顯示目前值
 OUTDOOR_MAX_MINUTES = 180     # 環境部每小時一筆，發布也會延遲
 
 
@@ -75,18 +76,21 @@ def _collect(setting, cur):
             raise DataError(redact(f"{dataset} 查詢失敗：{e}", [KEY])) from None
 
     # ---- 目前與今天的溫溼度 ----
-    def current(label, table, tcol, temp, hum, source):
+    def current(label, table, tcol, temp, hum, source, max_minutes):
+        """目前值：最近 max_minutes 分鐘內最新的一筆（可以是昨天，剛過午夜時今天常常還沒有資料）；
+        範圍：今天 0 時起的最低～最高，今天還沒有資料時為 None。"""
         # 氣象署以 -99 等負值表示缺值，這裡一併排除
-        where = f"`{tcol}` >= CURDATE() AND `{temp}` > -50 AND `{hum}` BETWEEN 0 AND 100"
+        valid = f"`{temp}` > -50 AND `{hum}` BETWEEN 0 AND 100"
         cur.execute(f"SELECT MIN(`{temp}`), MAX(`{temp}`), MIN(`{hum}`), MAX(`{hum}`) "
-                    f"FROM `{table}` WHERE {where}")
+                    f"FROM `{table}` WHERE `{tcol}` >= CURDATE() AND {valid}")
         row = cur.fetchone()
-        cur.execute(f"SELECT `{tcol}`, `{temp}`, `{hum}` FROM `{table}` WHERE {where} "
-                    f"ORDER BY `{tcol}` DESC LIMIT 1")
+        cur.execute(f"SELECT `{tcol}`, `{temp}`, `{hum}` FROM `{table}` "
+                    f"WHERE `{tcol}` BETWEEN NOW() - INTERVAL %s MINUTE AND NOW() + INTERVAL 5 MINUTE AND {valid} "
+                    f"ORDER BY `{tcol}` DESC LIMIT 1", (max_minutes,))
         last = cur.fetchone()
         if not last:
             return {"label": label, "source": source, "time": None}
-        tmin, tmax, hmin, hmax = (float(v) for v in row)
+        tmin, tmax, hmin, hmax = (None if v is None else float(v) for v in row)
         return {"label": label, "source": source, "time": last[0].strftime("%H:%M"),
                 "temp": float(last[1]), "hum": float(last[2]),
                 "tmin": tmin, "tmax": tmax, "hmin": hmin, "hmax": hmax}
@@ -198,7 +202,7 @@ def _collect(setting, cur):
     yesterday_mm, today_mm = rainfall()
 
     outdoor = current("室外", table_name(setting, "cwa_Home"), "DateTime",
-                      "AirTemperature", "RelativeHumidity", "氣象署")
+                      "AirTemperature", "RelativeHumidity", "氣象署", OUTDOOR_MAX_MINUTES)
     # 畫面上的室外溫溼度範圍用未來 24 小時的預報
     outdoor["forecast"] = {"temp": forecast_range(f3["溫度"], now, "Temperature"),
                            "hum": forecast_range(f3["相對濕度"], now, "RelativeHumidity")}
@@ -220,7 +224,7 @@ def _collect(setting, cur):
     return {
         "date": now.strftime("%Y-%m-%d"), "now": hours(now),
         "panels": [
-            current("室內", "home_dht22", "time", "temperature", "humidity", "DHT22"),
+            current("室內", "home_dht22", "time", "temperature", "humidity", "DHT22", INDOOR_TEMP_MAX_MINUTES),
             outdoor,
         ],
         "air": {

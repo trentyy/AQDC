@@ -354,7 +354,9 @@ sudo systemctl daemon-reload && sudo systemctl enable --now AQDC_epaper
 - 用 `show-today.ps1` 經 USB 更新後，Pico 會停在 REPL 以保留畫面；至少等 3 分鐘再重新插電，就會恢復自動更新。
 - **供電**：用穩定的 5V USB 充電器（1A 以上）接 Pico W 的 Micro-USB。插在 rpi4-4g 的 USB 也可以（只用來供電，資料仍走 Wi-Fi）。
   不建議用行動電源（電流太小時可能自動關閉）。直接用電池供電只能撐約 2～3 週，需要再加定時斷電電路（尚未實作）。
-- **省電**：下載後用 `deinit()` 切斷無線晶片電源；等待時用 `machine.lightsleep`。如果 USB 連著電腦，新版 MicroPython 會保持 USB 連線。
+- **省電**：下載後用 `deinit()` 切斷無線晶片電源；等待時用 `machine.lightsleep`。
+  實測 lightsleep 時 USB 序列埠沒有回應（Windows 顯示「連結到系統的某個裝置失去作用」），要先拔插 USB，安裝腳本才能在開機瞬間接手。
+  USB 供電時省下的電很少，建議安裝時加 `-LightSleep off`（`on` 可改回；不加則保留原設定）。
   在 `epaper_config.json` 加 `"wifi_power_off": false` 或 `"light_sleep": false`，可以個別關閉這兩項。
   如果改版後 Wi-Fi 常常連不上，先關閉 `wifi_power_off`。
 - **更新時間**：成功後對齊時間點下載：間隔 30 分鐘是每小時的 0 分與 30 分，15 分鐘是 0、15、30、45 分，120 分鐘是偶數整點。

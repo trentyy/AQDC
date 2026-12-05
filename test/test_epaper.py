@@ -132,6 +132,22 @@ class RenderTest(unittest.TestCase):
                          ["22.2~23.6", "62~76", "預報 18~27", "61~95"])
         self.assertEqual(self.range_texts({"forecast": {"temp": None, "hum": None}})[2:], ["預報 —", "—"])
 
+    def test_just_after_midnight(self):
+        # 室內目前值是昨天的最後一筆、今天還沒有實測：範圍顯示「—」
+        data = sample()
+        data["panels"][0].update(tmin=None, tmax=None, hmin=None, hmax=None)
+        r = R.Renderer(data)
+        with mock.patch.object(r, "text") as text, mock.patch.object(r, "air"):
+            r.current()
+        texts = [c.args[0] for c in text.call_args_list]
+        # 室內今天的範圍與室外（這份資料沒有預報）的範圍都是「—」
+        self.assertEqual([t for t, c in zip(texts, text.call_args_list) if c.args[1] == 15], ["—"] * 4)
+        self.assertIn("沒有最近的資料", texts)   # 室外沒有觀測
+
+        # 室外沒有觀測時，未來 24 小時的預報範圍照樣顯示
+        self.assertEqual(self.range_texts({"time": None, "forecast": {"temp": [19.0, 30.0], "hum": [61.0, 88.0]}})[2:],
+                         ["預報 19~30", "61~88"])
+
 
 class RenderScheduleTest(unittest.TestCase):
     def test_renders_two_minutes_before_aligned_times(self):

@@ -15,6 +15,8 @@ param(
     [string]$RemoteDir = '/home/pi/Github/AQDC',
     [string]$Ssid,
     [ValidateRange(3, 720)][int]$IntervalMinutes = 30,
+    # lightsleep 時 USB 序列埠會沒有回應，之後要經 USB 維護就得重新插拔；USB 供電時建議 off
+    [ValidateSet('keep', 'on', 'off')][string]$LightSleep = 'keep',
     [string]$Screens = (Join-Path $PSScriptRoot 'assets/screens.bin'),   # 開機圖與問題畫面（waiting_image.py 產生），沒有就略過
     [string]$Port = 'COM5',
     [string]$BackupDir = (Join-Path $HOME "pico-w-backup-$(Get-Date -Format yyyyMMdd-HHmmss)")
@@ -41,6 +43,7 @@ print(json.dumps({"host": c["host"], "port": c.get("port", 8095), "token": c["to
 if ($LASTEXITCODE -ne 0) { throw "讀取主機設定失敗（ssh exit $LASTEXITCODE）" }
 $new = $server | ConvertFrom-Json -AsHashtable
 $new.interval_minutes = $IntervalMinutes
+if ($LightSleep -ne 'keep') { $new.light_sleep = $LightSleep -eq 'on' }
 if ($Ssid) {
     $new.ssid = $Ssid
     $new.password = Read-Host "Wi-Fi「$Ssid」的密碼" -MaskInput
