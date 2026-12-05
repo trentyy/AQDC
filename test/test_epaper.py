@@ -148,25 +148,18 @@ class ForecastRangeTest(unittest.TestCase):
     def rows(self, day, hour_temps):
         return [(datetime(2026, 12, day, h), None, {"Temperature": str(t)}) for h, t in hour_temps]
 
-    def test_keeps_past_hours_and_resets_next_day(self):
-        cache = {"date": None, "values": {}}
-        today0 = datetime(2026, 12, 2)
+    def test_next_24_hours(self):
         t = "Temperature"
-        # 05:00 發布：06~23 時，加上明天的資料（不算）
-        early = self.rows(2, [(6, 18), (13, 27), (23, 20)]) + self.rows(3, [(0, 15)])
-        self.assertEqual(T.forecast_range(early, today0, t, cache), (18.0, 27.0))
-        # 17:00 發布只從 18 時開始；白天的最高溫要保留，同一小時以新預報為準
-        late = self.rows(2, [(18, 22), (23, 19)]) + [(datetime(2026, 12, 2, 21), None, {t: "-"})]
-        self.assertEqual(T.forecast_range(late, today0, t, cache), (18.0, 27.0))
-        self.assertEqual(cache["values"][t][23], 19.0)
-        # 溼度分開記錄，不會和溫度混在一起
-        hum = [(datetime(2026, 12, 2, 6), None, {"RelativeHumidity": "95"}),
-               (datetime(2026, 12, 2, 14), None, {"RelativeHumidity": "61"})]
-        self.assertEqual(T.forecast_range(hum, today0, "RelativeHumidity", cache), (61.0, 95.0))
-        self.assertEqual(T.forecast_range([], today0, t, cache), (18.0, 27.0))
-        # 隔天重新累積
-        self.assertEqual(T.forecast_range(self.rows(3, [(1, 14)]), datetime(2026, 12, 3), t, cache), (14.0, 14.0))
-        self.assertIsNone(T.forecast_range([], datetime(2026, 12, 4), t, cache))
+        now = datetime(2026, 12, 2, 23, 23)
+        rows = (self.rows(2, [(22, 30), (23, 20)])             # 22 時已經過去；23 時是目前這個小時，要算
+                + self.rows(3, [(5, 14), (9, "-"), (13, 22), (23, 18)])
+                + self.rows(4, [(0, 5)]))                      # 超過 24 小時
+        self.assertEqual(T.forecast_range(rows, now, t), (14.0, 22.0))
+        hum = [(datetime(2026, 12, 3, 6), None, {"RelativeHumidity": "95"}),
+               (datetime(2026, 12, 3, 14), None, {"RelativeHumidity": "61"})]
+        self.assertEqual(T.forecast_range(hum, now, "RelativeHumidity"), (61.0, 95.0))
+        self.assertIsNone(T.forecast_range([], now, t))
+        self.assertIsNone(T.forecast_range(self.rows(2, [(10, 25)]), now, t))
 
 
 ICS = """BEGIN:VCALENDAR
