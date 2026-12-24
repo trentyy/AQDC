@@ -15,6 +15,7 @@ PALETTE = [0, 0, 0, 255, 255, 255, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0,
 WEEK = "一二三四五六日"
 LEFT, RIGHT = 32, 564   # 圖表左右邊界，兩側是溫度 / 溼度刻度
 INTERVALS = 4           # 兩個刻度的格數相同，共用格線
+AGENDA_W = 360          # 下方左欄（行程與待辦）寬度；右欄放未來 24 小時溫度
 
 DEFAULTS = {
     "font_file": "pico_epaper/fonts/NotoSansTC-VF.ttf",         # 中文 / 一般文字
@@ -264,44 +265,76 @@ class Renderer:
         self.line("hum", hum, BLUE, top, bottom)
         self.line("temp", temp, RED, top, bottom)
 
-    # ---- 今天的行程與待辦 ----
-    def agenda_column(self, x, title, rows, message):
-        """rows：[(時間或 None, 文字)]；最多 4 行，放不下時最後一行顯示還有幾項。"""
-        self.box(x, 313, 5, 16, ORANGE)
-        self.text(title, 16, BLACK, x + 11, 321)
-        if message:
-            # 有訊息（例如讀取失敗）時放在標題右邊，不占用項目的空間
-            self.text(message, 14, RED, x + 278, 321, "r", 190)
-        if len(rows) > 4:
-            rows = rows[:3] + [(None, f"⋯ 還有 {len(rows) - 3} 項")]
-        for i, (when, label) in enumerate(rows):
-            y = 342 + i * 21
-            if when:
-                self.text(when, 15, RED if when == "逾期" else BLUE, x, y, max_w=48)
-                self.clipped(label, 15, BLACK, x + 52, y, 226)
-            else:
-                self.clipped(label, 15, BLACK, x, y, 278)
+    # ---- 下方：左欄行程與待辦、右欄未來 24 小時溫度 ----
+    def agenda_rows(self):
+        """行程與待辦合成一張清單：(時間或標記, 文字, 顏色)；先未結束的行程，再待辦（逾期、今天優先）。"""
+        a = self.data.get("agenda") or {"events": [], "calendar": "off", "todos": [], "todo_error": ""}
+        events = [e for e in a["events"] if not e["ended"]] or a["events"][-1:]
+        rows = [(e["time"], e["title"], BLUE) for e in events]
+        order = {"逾期": 0, "今天": 1}
+        for t in sorted(a["todos"], key=lambda t: order.get(t["when"], 2)):
+            rows.append((t["when"] or "□", t["title"], RED if t["when"] == "逾期" else BLACK))
+        notes = []
+        if a["calendar"] == "error":
+            notes.append("行事曆讀取失敗")
+        elif a["calendar"] == "off":
+            notes.append("未設定行事曆")
+        if a["todo_error"]:
+            notes.append(a["todo_error"])
+        if not rows and not a["todo_error"] and a["calendar"] != "error":
+            rows = [(None, "今天沒有行程和待辦", BLACK)]
+        return rows, "、".join(notes)
 
     def agenda(self):
-        a = self.data.get("agenda") or {"events": [], "calendar": "off", "todos": [], "todo_error": ""}
-        self.box(0, 308, W, 1, BLACK)
-        self.box(299, 314, 1, 98, BLACK)
+        x, w = 10, AGENDA_W
+        self.box(x, 313, 5, 16, ORANGE)
+        self.text("今日行程與待辦", 16, BLACK, x + 11, 321)
+        rows, message = self.agenda_rows()
+        if message:   # 讀取失敗等訊息放在標題右邊，不占用項目的空間
+            self.text(message, 14, RED, x + w, 321, "r", w - 130)
+        if len(rows) > 4:
+            rows = rows[:3] + [(None, f"⋯ 還有 {len(rows) - 3} 項", BLACK)]
+        for i, (when, label, color) in enumerate(rows):
+            y = 342 + i * 21
+            if when:
+                self.text(when, 15, color, x, y, max_w=48)
+                self.clipped(label, 15, BLACK, x + 52, y, w - 52)
+            else:
+                self.clipped(label, 15, BLACK, x, y, w)
 
-        events = a["events"]
-        if len(events) > 4:   # 放不下時先省略已結束的
-            events = [e for e in events if not e["ended"]]
-        rows = [(e["time"], e["title"]) for e in events]
-        if not rows:
-            if a["calendar"] == "ok":
-                rows = [(None, "接下來沒有行程" if a["events"] else "今天沒有行程")]
-            elif a["calendar"] == "off":
-                rows = [(None, "尚未設定行事曆")]
-        self.agenda_column(10, "今日行程", rows, "行事曆讀取失敗" if a["calendar"] == "error" else "")
+    def upcoming(self):
+        """未來 24 小時的逐時預報：(最低, 最高, [(時, 溫度)] 每 3 小時一點、共 8 點)；沒有預報時為 None。"""
+        now = self.data["now"]
+        pts = {round(p["x"]): p["temp"] for p in self.data["hourly"] if now - 1 < p["x"] <= now + 24}
+        if not pts:
+            return None
+        start = math.ceil(now / 3) * 3
+        marks = []
+        for x in range(start, start + 24, 3):
+            near = min(pts, key=lambda k: abs(k - x))
+            if abs(near - x) <= 1.5:
+                marks.append((x % 24, pts[near]))
+        return min(pts.values()), max(pts.values()), marks
 
-        todos = [(t["when"], t["title"]) if t["when"] else (None, "□ " + t["title"]) for t in a["todos"]]
-        if not todos and not a["todo_error"]:   # 讀取失敗時不能說沒有待辦
-            todos = [(None, "沒有待辦事項")]
-        self.agenda_column(310, "待辦事項", todos, a["todo_error"])
+    def outlook(self):
+        x0 = AGENDA_W + 26
+        self.box(AGENDA_W + 18, 314, 1, 98, BLACK)
+        self.box(x0, 313, 5, 16, RED)
+        self.text("未來 24 小時", 16, BLACK, x0 + 11, 321)
+        info = self.upcoming()
+        if info is None:
+            self.text("沒有預報", 20, RED, x0, 360)
+            return
+        lo, hi, marks = info
+        self.text(f"{lo:.0f}~{hi:.0f}°C", 36, RED, x0, 355, max_w=W - x0 - 4, number=True)
+        if not marks:
+            return
+        step = (W - 4 - x0) / len(marks)
+        for i, (hour, t) in enumerate(marks):
+            cx = x0 + (i + 0.5) * step
+            color = BLUE if t == lo else RED if t == hi else BLACK
+            self.text(f"{hour}時" if i == 0 else str(hour), 12, BLACK, cx, 384, "m", step)
+            self.text(f"{t:.0f}", 16, color, cx, 401, "m", step, True)
 
     def rain_row(self):
         for i, info in enumerate(self.data["days"]):
@@ -348,7 +381,9 @@ class Renderer:
         self.current()
         self.chart()
         self.rain_row()
+        self.box(0, 308, W, 1, BLACK)
         self.agenda()
+        self.outlook()
         self.legend()
         return self.img
 

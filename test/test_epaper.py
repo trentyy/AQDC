@@ -96,6 +96,27 @@ class RenderTest(unittest.TestCase):
                 data = {**sample(), "agenda": agenda}
                 self.assertEqual(len(R.pack(R.render(data))), 134400)
 
+    def test_agenda_rows(self):
+        r = R.Renderer({**sample(), "agenda": {
+            "events": [{"time": "09:00", "title": "早會", "ended": True}, {"time": "14:00", "title": "牙醫", "ended": False}],
+            "calendar": "ok", "todo_error": "",
+            "todos": [{"when": "", "title": "買牛奶"}, {"when": "逾期", "title": "繳費"}]}})
+        rows, message = r.agenda_rows()
+        self.assertEqual([(w, t) for w, t, _ in rows], [("14:00", "牙醫"), ("逾期", "繳費"), ("□", "買牛奶")])
+        self.assertEqual(message, "")
+        r = R.Renderer({**sample(), "agenda": {"events": [], "calendar": "off", "todos": [], "todo_error": ""}})
+        self.assertEqual(r.agenda_rows(), ([(None, "今天沒有行程和待辦", R.BLACK)], "未設定行事曆"))
+
+    def test_upcoming(self):
+        data = sample()
+        data["now"] = 37.5   # 今天 13:30
+        data["hourly"] = [{"x": x, "temp": 20 + (x % 24) / 4, "hum": 80} for x in range(36, 70)]
+        lo, hi, marks = R.Renderer(data).upcoming()
+        self.assertEqual((lo, hi), (20.0, 25.75))   # 37～61 時：13 時～隔天 13 時
+        self.assertEqual([h for h, _ in marks], [15, 18, 21, 0, 3, 6, 9, 12])
+        data["hourly"] = []
+        self.assertIsNone(R.Renderer(data).upcoming())
+
     def air_texts(self, air, indoor=True):
         r = R.Renderer({**sample(), "air": air})
         with mock.patch.object(r, "text") as text:
